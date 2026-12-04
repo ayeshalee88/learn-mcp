@@ -13,7 +13,7 @@ Done when: all seven checks pass and step-00-done is tagged and pushed to my for
 
 | Check | Passed? | What I read |
 | --- | --- | --- |
-| 1. Git and GitHub | Not yet: pending my own commit, tag `step-00-done` and push in GitHub Desktop | - |
+| 1. Git and GitHub | Yes: committed, tagged `step-00-done` and pushed to my fork in GitHub Desktop | - |
 | 2. The terminal | Yes | Nothing read |
 | 3. Reading TypeScript | Yes | Nothing read |
 | 4. HTTP, JSON and APIs | Yes | Nothing read |
@@ -28,3 +28,9 @@ Done when: all seven checks pass and step-00-done is tagged and pushed to my for
 ## Setup changes I made
 
 - Turned off three connectors for this Claude session.
+
+## Reflection
+
+What I learned: an environment variable in PowerShell lasts only for that terminal session, and a git tag is a fixed name for one commit.
+What was hard: setting up the Claude project so it never commits or pushes, and knowing what it can really reach; reading 12.1, 12.3, 12.6, 12.8 and 16.1 and then retesting got me past it.
+What I will learn next on my own: how to build, deploy and test a minimal remote MCP server on Cloudflare Workers in Step 01.
