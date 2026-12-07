@@ -7,5 +7,14 @@
   "compatibility_date": "2026-12-06",
   "observability": {
     "enabled": true
-  }
+  },
+  "kv_namespaces": [
+    {
+      "binding": "NOTES",
+      // The `learn-mcp-step-02-notes` namespace, created with
+      // `npx wrangler kv namespace create learn-mcp-step-02-notes` (step 02,
+      // prompt 3). Local dev and the tests use this same namespace id.
+      "id": "5542ceffc95a470a9d960bbd7e153a26"
+    }
+  ]
 }
