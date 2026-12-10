@@ -1,0 +1,48 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-04",
+  "main": "src/index.ts",
+  // Node.js compatibility is on by default for compatibility dates from 2026-08-04,
+  // so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-12-08",
+  "observability": {
+    "enabled": true
+  },
+  // Better Auth imports `zod` and the MCP SDK imports `zod/v4`. They are the
+  // same code in Zod 4, but two entry points, and Wrangler's bundler can run the
+  // SDK's schemas before Zod's own module body has run, which fails at startup
+  // with "ZodLazy is not a constructor". Pointing both specifiers at one entry
+  // gives the bundle a single copy with a single initialization order.
+  "alias": {
+    "zod/v4": "zod"
+  },
+  "vars": {
+    // The public origin clients reach. Better Auth uses it as the OAuth issuer
+    // and to build the MCP resource identifier, so it must be the URL the
+    // connector actually calls. This is the deployed origin; `.dev.vars` sets
+    // `BETTER_AUTH_URL=http://localhost:8787` for local development, which
+    // takes precedence there.
+    "BETTER_AUTH_URL": "https://learn-mcp-step-04.aleeayesha929.workers.dev"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "NOTES",
+      // The `learn-mcp-step-04-notes` namespace, created with
+      // `npx wrangler kv namespace create learn-mcp-step-04-notes` (step 04,
+      // prompt 1). Local dev and the tests use this same namespace id.
+      "id": "837ee6a813f6442197675964e9ff16d9"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      // Better Auth's own database: users, sessions, companies, members and
+      // OAuth clients. Never business data (that moves to Neon in step 5), so
+      // a migration here can never lock a table the tools depend on.
+      // Created with `npx wrangler d1 create learn-mcp-step-04-auth` (step 04,
+      // prompt 3). Local dev and the tests use their own copy of it.
+      "database_name": "learn-mcp-step-04-auth",
+      "database_id": "2d5f2ffc-c73d-4f60-b098-c9ebb1a03179"
+    }
+  ]
+}

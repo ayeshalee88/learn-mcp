@@ -1,0 +1,13 @@
+# Copy this file to `.dev.vars` and replace the value.
+#
+# Generate a fresh secret with:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+#
+# For the deployed Worker, set it with `npx wrangler secret put BETTER_AUTH_SECRET`
+# instead of committing it. Never reuse the local value in production.
+BETTER_AUTH_SECRET=replace-me-with-a-32-byte-base64-secret
+
+# The origin `wrangler dev` serves. This overrides the deployed origin in
+# `wrangler.jsonc`, so local sign-in and consent stay on localhost after you
+# deploy. Leave it out to test against the deployed origin from local code.
+BETTER_AUTH_URL=http://localhost:8787
