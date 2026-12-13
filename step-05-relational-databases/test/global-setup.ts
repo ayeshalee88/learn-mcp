@@ -1,0 +1,98 @@
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { Client } from "pg";
+import { migrate } from "../scripts/migrate";
+
+/**
+ * Prepares the dedicated Neon branch the tests run against.
+ *
+ * A wrong SQL statement is exactly what a mock cannot catch, so the database
+ * tests talk to real Postgres. This setup runs once, in Node, before any test
+ * worker starts: it drops the schemas the migrations own and applies every
+ * migration again, so each run begins from a known state. The branch is
+ * disposable by design and must never hold data worth keeping.
+ *
+ * `db/.env` supplies `TEST_DATABASE_URL` (the branch's direct endpoint as its
+ * owner). The Worker itself connects with `DATABASE_URL` from `.dev.vars.test`,
+ * which should point at the same branch as the app role. When the values are
+ * still placeholders the tests are skipped, so a fresh clone can run the rest
+ * of the suite before Neon is set up.
+ */
+
+const ENV_FILE = fileURLToPath(new URL("../db/.env", import.meta.url).href);
+
+function parseEnvFile(text: string): Record<string, string> {
+  const values: Record<string, string> = {};
+
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) {
+      continue;
+    }
+    const equals = trimmed.indexOf("=");
+    if (equals === -1) {
+      continue;
+    }
+    const key = trimmed.slice(0, equals).trim();
+    const value = trimmed
+      .slice(equals + 1)
+      .trim()
+      .replace(/^["']|["']$/g, "");
+    values[key] = value;
+  }
+
+  return values;
+}
+
+function isConfigured(value: string | undefined): value is string {
+  return !(
+    value === undefined ||
+    value === "" ||
+    value === "replace-me" ||
+    value.includes("ep-xxx")
+  );
+}
+
+export async function setup(): Promise<void> {
+  let databaseUrl: string | undefined;
+
+  try {
+    databaseUrl = parseEnvFile(await readFile(ENV_FILE, "utf8")).TEST_DATABASE_URL;
+  } catch {
+    // db/.env is optional: tests that don't touch the database never need it.
+  }
+
+  if (!isConfigured(databaseUrl)) {
+    console.warn(
+      "[test db] TEST_DATABASE_URL is not set in db/.env, so the database tests will be skipped. Add the test branch's direct owner URL to db/.env and its app URL to .dev.vars.test, then run npm test again.",
+    );
+    return;
+  }
+
+  const client = new Client({ connectionString: databaseUrl });
+  // Without an error listener a dropped socket would surface as an unhandled
+  // error and hide which statement failed.
+  client.on("error", (error: Error) => {
+    console.error("[test db] connection error:", error.message);
+  });
+
+  await client.connect();
+  try {
+    // Drop what the migrations created, so a run always starts from the files.
+    // `if exists` keeps the first run (empty branch) quiet.
+    await client.query("drop schema if exists sales cascade");
+    await client.query("drop schema if exists staging cascade");
+    await client.query("drop table if exists db_migrations");
+  } finally {
+    await client.end();
+  }
+
+  const result = await migrate({
+    databaseUrl,
+    log: (message) => console.log(`[test db] ${message}`),
+  });
+
+  console.log(
+    `[test db] ready: ${result.applied.length} migration(s) applied to the test branch.`,
+  );
+}

@@ -1,13 +1,23 @@
-# Copy this file to `.dev.vars` and replace the value.
+# Copy this file to `.dev.vars` and replace the values.
 #
 # Generate a fresh secret with:
 #   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 #
-# For the deployed Worker, set it with `npx wrangler secret put BETTER_AUTH_SECRET`
-# instead of committing it. Never reuse the local value in production.
+# For the deployed Worker, set the secrets from your own terminal and paste
+# each value at the prompt (never paste it here or in a chat):
+#   npx cf workers secrets update DATABASE_URL
+#   npx cf workers secrets update BETTER_AUTH_SECRET
+# Run `npx cf auth login` first if cf asks you to sign in.
 BETTER_AUTH_SECRET=replace-me-with-a-32-byte-base64-secret
 
-# The origin `wrangler dev` serves. This overrides the deployed origin in
-# `wrangler.jsonc`, so local sign-in and consent stay on localhost after you
-# deploy. Leave it out to test against the deployed origin from local code.
-BETTER_AUTH_URL=http://localhost:8787
+# Neon Postgres, the business database from step 5. Locally this points at the
+# dev branch, never at the step-05 branch that is being graded. Use the pooled
+# endpoint and the app role, so the Worker can read but never change data.
+# (`BETTER_AUTH_URL` is not set here: cloudflare.config.ts gives the Worker
+# localhost in development and test modes, and the deployed origin otherwise.)
+DATABASE_URL=postgresql://replace-me
+
+# Tests read their own copy of the secrets from `.dev.vars.test` (git-ignored).
+# Copy this block there and point DATABASE_URL at the disposable test branch
+# named in `db/.env` as TEST_DATABASE_URL, so `npm test` exercises real SQL.
+# Without those values the database tests are skipped instead of failing.

@@ -11,6 +11,15 @@ import { handleVerifiedMcpRequest } from "../src/index";
 const MCP_URL = "https://example.com/mcp";
 const PROTOCOL_VERSION = "2026-07-28";
 
+// `cf workers types` cannot see through a string entrypoint, so it types
+// `exports.default` as optional (and possibly a WorkerEntrypoint class). The
+// server's default export is a plain handler, and the test harness always
+// compiles it, so narrow it once here instead of at every call.
+const worker = exports.default as Fetcher | undefined;
+if (worker === undefined) {
+  throw new Error("The main Worker has no default export");
+}
+
 beforeAll(() => prepareCaller());
 
 interface JsonRpcResponse<T> {
@@ -99,7 +108,7 @@ async function whoAmI(): Promise<ToolResult<{ userId: string; orgId: string; rol
 
 describe("the unauthenticated door", () => {
   it("refuses /mcp without a token and points at the protected-resource metadata", async () => {
-    const response = await exports.default.fetch(MCP_URL, {
+    const response = await worker.fetch(MCP_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -127,7 +136,7 @@ describe("the unauthenticated door", () => {
   });
 
   it("refuses a token it did not issue", async () => {
-    const response = await exports.default.fetch(MCP_URL, {
+    const response = await worker.fetch(MCP_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -148,7 +157,7 @@ describe("the unauthenticated door", () => {
 
 describe("CORS on /mcp", () => {
   it("answers a browser preflight without a token", async () => {
-    const response = await exports.default.fetch(MCP_URL, {
+    const response = await worker.fetch(MCP_URL, {
       method: "OPTIONS",
       headers: {
         Origin: "https://claude.ai",
@@ -168,7 +177,7 @@ describe("CORS on /mcp", () => {
   });
 
   it("makes the 401 challenge readable from a browser, not just from curl", async () => {
-    const response = await exports.default.fetch(MCP_URL, {
+    const response = await worker.fetch(MCP_URL, {
       method: "POST",
       headers: {
         Origin: "https://claude.ai",
@@ -194,7 +203,7 @@ describe("CORS on /mcp", () => {
 describe("the sign-in and consent pages", () => {
   it("only render on GET; a state-changing request belongs on /api/auth", async () => {
     for (const path of ["/sign-in", "/consent"]) {
-      const response = await exports.default.fetch(`https://example.com${path}`, {
+      const response = await worker.fetch(`https://example.com${path}`, {
         method: "POST",
       });
 
@@ -206,7 +215,7 @@ describe("the sign-in and consent pages", () => {
 
 describe("the discovery documents", () => {
   it("publishes the protected resource and its authorization server", async () => {
-    const response = await exports.default.fetch(
+    const response = await worker.fetch(
       "https://example.com/.well-known/oauth-protected-resource",
     );
     expect(response.status).toBe(200);
@@ -222,7 +231,7 @@ describe("the discovery documents", () => {
   });
 
   it("advertises Client ID Metadata Documents and the registration fallback", async () => {
-    const response = await exports.default.fetch(
+    const response = await worker.fetch(
       "https://example.com/.well-known/oauth-authorization-server/api/auth",
     );
     expect(response.status).toBe(200);
