@@ -7,6 +7,14 @@ const MCP_URL = "https://example.com/mcp";
 const PROTOCOL_VERSION = "2026-07-28";
 const CONCURRENT_CALLS = 20;
 
+/** The sales tools need the business database; the notes tests do not. */
+const databaseUrl = env.DATABASE_URL;
+const databaseConfigured =
+  typeof databaseUrl === "string" &&
+  databaseUrl.startsWith("postgres") &&
+  !databaseUrl.includes("replace-me") &&
+  !databaseUrl.includes("ep-xxx");
+
 /**
  * Where the primary test caller's notes live. A test that writes to KV directly
  * (to simulate a note saved by an earlier version) must use the same prefix the
@@ -32,6 +40,7 @@ interface ToolDescriptor {
   name: string;
   title?: string;
   description?: string;
+  inputSchema?: unknown;
   outputSchema?: unknown;
   annotations?: {
     readOnlyHint?: boolean;
@@ -171,26 +180,59 @@ async function createNote(
 // a single request. The caller's company and role live in the test's own D1.
 beforeAll(() => prepareCaller());
 
-describe("notes tools", () => {
-  it("exposes the notes tools and who_am_i with accurate annotations", async () => {
+describe("the server's tools", () => {
+  it("exposes every tool with accurate annotations", async () => {
     const { tools } = await listTools();
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
 
     expect([...byName.keys()].sort()).toEqual([
+      "answer_business_question",
+      "compare_designs",
       "create_note",
       "delete_note",
+      "describe_schema",
       "get_note",
       "list_company_members",
       "list_notes",
       "who_am_i",
     ]);
 
-    for (const name of ["list_notes", "get_note", "who_am_i", "list_company_members"]) {
+    for (const name of [
+      "answer_business_question",
+      "compare_designs",
+      "describe_schema",
+      "list_notes",
+      "get_note",
+      "who_am_i",
+      "list_company_members",
+    ]) {
       const tool = byName.get(name);
       expect(tool?.annotations?.readOnlyHint).toBe(true);
       expect(tool?.annotations?.destructiveHint).toBe(false);
       expect(tool?.annotations?.openWorldHint).toBe(false);
     }
+
+    // The three sales tools are also idempotent: asking twice changes nothing.
+    for (const name of [
+      "answer_business_question",
+      "compare_designs",
+      "describe_schema",
+    ]) {
+      expect(byName.get(name)?.annotations?.idempotentHint).toBe(true);
+    }
+
+    // The business question tool takes a name and a limit, never SQL: the
+    // input schema is the proof the model cannot send a statement.
+    const questionInput = byName.get("answer_business_question")?.inputSchema as
+      | { properties?: Record<string, { enum?: unknown[] }> }
+      | undefined;
+    expect(Object.keys(questionInput?.properties ?? {}).sort()).toEqual([
+      "customerEmail",
+      "limit",
+      "productName",
+      "question",
+    ]);
+    expect(questionInput?.properties?.question?.enum).toHaveLength(10);
 
     expect(byName.get("create_note")?.annotations).toMatchObject({
       readOnlyHint: false,
@@ -211,6 +253,56 @@ describe("notes tools", () => {
       expect(tool.outputSchema).toBeDefined();
     }
   });
+
+  it.skipIf(!databaseConfigured)(
+    "answers the sales tools through /mcp for the caller's own company",
+    async () => {
+      // Neon's pooled endpoint can drop an idle socket, which the tool turns
+      // into a recoverable error; on this short-lived-connection design a retry
+      // succeeds. Step 6's Hyperdrive is what removes the cost in production.
+      const once = async <T>(run: () => Promise<ToolResult<T>>) => {
+        const first = await run();
+        return first.isError ? run() : first;
+      };
+
+      const schema = await once(() =>
+        callTool<{ tables: Array<{ schema: string; table: string }> }>(
+          "describe_schema",
+        ),
+      );
+      expect(schema.isError, schema.content[0]?.text).toBeUndefined();
+      expect(schema.structuredContent?.tables).toHaveLength(6);
+
+      // The test caller's company has no sales rows: `stockroom-demo` holds the
+      // samples, and no signed-in user resolves to it. An empty answer proves
+      // the tools read the caller's company and not the demo one.
+      const answer = await once(() =>
+        callTool<{ columns: string[]; rows: unknown[] }>(
+          "answer_business_question",
+          { question: "monthly_revenue" },
+        ),
+      );
+      expect(answer.isError, answer.content[0]?.text).toBeUndefined();
+      expect(answer.structuredContent?.columns).toEqual([
+        "month",
+        "orders",
+        "revenue",
+      ]);
+      expect(answer.structuredContent?.rows).toEqual([]);
+
+      const comparison = await once(() =>
+        callTool<{ hasSheetRows: boolean; anomalies: Array<{ kind: string }> }>(
+          "compare_designs",
+          { question: "sales_by_city" },
+        ),
+      );
+      expect(comparison.isError, comparison.content[0]?.text).toBeUndefined();
+      expect(comparison.structuredContent?.hasSheetRows).toBe(false);
+      expect(comparison.structuredContent?.anomalies[0]?.kind).toBe(
+        "company_has_no_orders",
+      );
+    },
+  );
 
   it("creates a note and returns an ID the client can use", async () => {
     const text =

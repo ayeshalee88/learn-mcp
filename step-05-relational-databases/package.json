@@ -9,6 +9,7 @@
     "deploy": "cf deploy",
     "test": "vitest run",
     "db:migrate": "node --env-file-if-exists=db/.env scripts/migrate.ts",
+    "db:seed": "node --env-file-if-exists=db/.env db/seed-company.mjs",
     "typecheck": "cf workers types && tsc",
     "typecheck:test": "tsc -p test/tsconfig.json"
   },

@@ -22,6 +22,16 @@ import {
   type Caller,
   type CompanyMember,
 } from "./tenant";
+import {
+  answerQuestion,
+  compareDesigns,
+  describeSchema,
+  questionDescription,
+  QUESTION_NAMES,
+  validateQuestionInput,
+  type QuestionInput,
+  type ResultTable,
+} from "./sales";
 import { z } from "zod";
 
 /**
@@ -221,6 +231,83 @@ function decodeCursor(cursor: string): string | null {
   }
 }
 
+const QUESTION_MENU = QUESTION_NAMES.map(
+  (name) => `- ${name}: ${questionDescription(name)}`,
+).join("\n");
+
+/**
+ * The arguments every business question takes.
+ *
+ * `question` is an enum, so the model can only choose a query this server
+ * already wrote. `limit` caps the rows; the two name fields are required by
+ * the two questions that ask about one customer or product.
+ */
+const businessQuestionSchema = z.object({
+  question: z
+    .enum(QUESTION_NAMES)
+    .describe(
+      `Which fixed question to answer:\n${QUESTION_MENU}\nPick the one that matches what the user asked.`,
+    ),
+  limit: z
+    .number({ error: "limit must be a whole number from 1 to 50." })
+    .int("limit must be a whole number from 1 to 50.")
+    .min(1, "limit must be at least 1.")
+    .max(50, "limit must be 50 or fewer.")
+    .default(10)
+    .describe(
+      "How many rows to return for questions that list things, from 1 to 50. Defaults to 10.",
+    ),
+  customerEmail: z
+    .string({ error: "customerEmail must be a customer's email address." })
+    .trim()
+    .min(3, "customerEmail is too short to be an email address.")
+    .max(200, "customerEmail is too long to be an email address.")
+    .optional()
+    .describe(
+      "The customer's email, as stored in the customers table. Required for customer_order_history; ignored by the other questions.",
+    ),
+  productName: z
+    .string({ error: "productName must be a product's name." })
+    .trim()
+    .min(1, "productName cannot be empty.")
+    .max(200, "productName is too long to be a product name.")
+    .optional()
+    .describe(
+      "The product's exact name, matched without regard to case. Required for product_price_history; ignored by the other questions.",
+    ),
+});
+
+const resultTableSchema = z.object({
+  columns: z.array(z.string()),
+  rows: z.array(z.record(z.string(), z.unknown())),
+  truncated: z.boolean(),
+});
+
+/** One cell as the model should read it, with SQL NULL kept visible. */
+function renderCell(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  return String(value);
+}
+
+/**
+ * A small pipe-separated table for the text part of a result.
+ *
+ * The structured content carries the same rows for a host that renders them;
+ * this text is what a text-only client shows, and what the model reads when it
+ * summarises an answer.
+ */
+function tableToText(table: ResultTable): string {
+  if (table.rows.length === 0) {
+    return "(no rows)";
+  }
+
+  const lines = [table.columns.join(" | ")];
+  for (const row of table.rows) {
+    lines.push(table.columns.map((column) => renderCell(row[column])).join(" | "));
+  }
+  return lines.join("\n");
+}
+
 /**
  * Returns a tool error the model can read and act on.
  *
@@ -402,6 +489,234 @@ function createServer({ authInfo }: McpRequestContext) {
       return {
         content: [{ type: "text", text }],
         structuredContent: { members },
+      };
+    },
+  );
+
+  server.registerTool(
+    "describe_schema",
+    {
+      title: "Describe the sales schema",
+      description:
+        "Describe how this server stores sales data: the five normalized tables in the sales schema (customers, categories, products, orders, order_items), each column's type and nullability, and the primary, foreign and unique keys, plus the flat staging sheet the data was imported from. Use it when the user asks how the data is structured, what a table or column means, why there are several tables instead of one, or which key joins two tables. It reads the live database catalog, so it reflects the migrations that ran. It takes no arguments and returns no business rows or company data.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        tables: z.array(
+          z.object({
+            schema: z.string(),
+            table: z.string(),
+            columns: z.array(
+              z.object({
+                name: z.string(),
+                type: z.string(),
+                nullable: z.boolean(),
+                default: z.string().nullable(),
+              }),
+            ),
+            constraints: z.array(z.string()),
+          }),
+        ),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      let tables;
+      try {
+        tables = await describeSchema();
+      } catch {
+        return errorResult(
+          "The business database could not be read, so the schema is unavailable. Try again in a moment.",
+        );
+      }
+
+      const text =
+        "Schema of this server's database. It is the same for every company; " +
+        "the data tools read only the caller's company's rows.\n\n" +
+        tables
+          .map((table) => {
+            const lines = [`${table.schema}.${table.table}`];
+            for (const column of table.columns) {
+              const parts = [`  ${column.name}: ${column.type}`];
+              if (!column.nullable) parts.push("not null");
+              if (column.default !== null) parts.push(`default ${column.default}`);
+              lines.push(parts.join(" "));
+            }
+            lines.push(
+              `  keys: ${table.constraints.length === 0 ? "none" : table.constraints.join("; ")}`,
+            );
+            return lines.join("\n");
+          })
+          .join("\n\n");
+
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: { tables },
+      };
+    },
+  );
+
+  server.registerTool(
+    "answer_business_question",
+    {
+      title: "Answer a business question",
+      description:
+        `Answer one of these fixed business questions about the signed-in user's company:\n${QUESTION_MENU}\n` +
+        "Use it when the user asks about revenue, orders, products, categories, cities, or one customer's orders. " +
+        "It takes a named question, never SQL: each name is a query this server wrote and reviewed, so the model cannot read another company's rows or run something expensive. " +
+        "Pick the closest name; if none fits, say what the ten questions cover instead of guessing. " +
+        "Results are scoped to the caller's company and capped by limit.",
+      inputSchema: businessQuestionSchema,
+      outputSchema: z.object({
+        question: z.enum(QUESTION_NAMES),
+        columns: z.array(z.string()),
+        rows: z.array(z.record(z.string(), z.unknown())),
+        truncated: z.boolean(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question, limit, customerEmail, productName }) => {
+      const input: QuestionInput = {
+        question,
+        limit,
+        customerEmail,
+        productName,
+      };
+
+      const problem = validateQuestionInput(input);
+      if (problem !== null) {
+        return errorResult(problem);
+      }
+
+      let table: ResultTable;
+      try {
+        table = await answerQuestion(caller.orgId, input);
+      } catch {
+        return errorResult(
+          "The business database could not be read, so the question was not answered. Try again in a moment.",
+        );
+      }
+
+      const more = table.truncated
+        ? `\n\nShowing ${limit} row(s); more exist. Raise limit for the rest.`
+        : "";
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${questionDescription(question)}\n\n${tableToText(table)}${more}`,
+          },
+        ],
+        structuredContent: { question, ...table },
+      };
+    },
+  );
+
+  server.registerTool(
+    "compare_designs",
+    {
+      title: "Compare the flat and normalized designs",
+      description:
+        `Run one fixed business question twice, once over the old flat spreadsheet (staging.flat_sales) and once over the normalized tables, for the signed-in user's orders:\n${QUESTION_MENU}\n` +
+        "Use it when the user asks why normalization matters, what the old spreadsheet got wrong, or wants to see the anomalies: a customer recorded in two cities, a product recorded at two prices, several products in one cell, facts repeated on every row. " +
+        "It reports where the two answers differ and lists the sheet's anomalies, so the model can explain the design instead of asserting it. " +
+        "It takes a named question, never SQL, and only reads this company's orders.",
+      inputSchema: businessQuestionSchema,
+      outputSchema: z.object({
+        question: z.enum(QUESTION_NAMES),
+        flat: resultTableSchema,
+        normalized: resultTableSchema,
+        identical: z.boolean(),
+        differences: z.array(
+          z.object({
+            row: z.number(),
+            column: z.string(),
+            flat: z.unknown(),
+            normalized: z.unknown(),
+          }),
+        ),
+        anomalies: z.array(
+          z.object({
+            kind: z.string(),
+            summary: z.string(),
+          }),
+        ),
+        hasSheetRows: z.boolean(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question, limit, customerEmail, productName }) => {
+      const input: QuestionInput = {
+        question,
+        limit,
+        customerEmail,
+        productName,
+      };
+
+      const problem = validateQuestionInput(input);
+      if (problem !== null) {
+        return errorResult(problem);
+      }
+
+      let comparison;
+      try {
+        comparison = await compareDesigns(caller.orgId, input);
+      } catch {
+        return errorResult(
+          "The business database could not be read, so the comparison was not run. Try again in a moment.",
+        );
+      }
+
+      const summary = comparison.identical
+        ? "The flat sheet and the normalized tables agree on this question, row for row."
+        : `The two designs disagree: ${comparison.differences.length} cell(s) differ across ${comparison.flat.rows.length} sheet row(s) and ${comparison.normalized.rows.length} normalized row(s).`;
+
+      const differences = comparison.differences
+        .slice(0, 5)
+        .map(
+          (difference) =>
+            `- row ${difference.row}, ${difference.column}: sheet ${renderCell(difference.flat)} vs normalized ${renderCell(difference.normalized)}`,
+        )
+        .join("\n");
+
+      const anomalies = comparison.anomalies
+        .map((anomaly) => `- ${anomaly.summary}`)
+        .join("\n");
+
+      const text = [
+        `Question ${question}: ${questionDescription(question)}`,
+        "",
+        summary,
+        ...(differences === "" ? [] : ["", "First differences:", differences]),
+        "",
+        "Flat sheet result:",
+        tableToText(comparison.flat),
+        "",
+        "Normalized result:",
+        tableToText(comparison.normalized),
+        "",
+        "Why the designs differ:",
+        anomalies === "" ? "- No anomaly found in the sheet." : anomalies,
+      ].join("\n");
+
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: comparison,
       };
     },
   );
