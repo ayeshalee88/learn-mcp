@@ -1,4 +1,4 @@
-Live MCP URL: (not deployed yet; put the deployed `/mcp` URL here after step 7)
+Live MCP URL: https://learn-mcp-step-05.aleeayesha929.workers.dev/mcp
 
 # Step 05 notes
 
@@ -14,12 +14,17 @@ notes tools stay until a later prompt retires them.
 ## Neon setup
 
 A Neon project with a branch `step-05` and a dev branch to experiment on. The
-dev branch is what `db/.env` and `.dev.vars` point at while building; the
-`step-05` branch is what gets deployed. The connection strings live in
-git-ignored files: `db/.env` holds the owner URL used by the migration runner
-(and `TEST_DATABASE_URL` for the test branch), `.dev.vars` holds the app URL
-the Worker uses locally, and the deployed Worker gets its URL as the
-`DATABASE_URL` Worker secret. No connection string is in this file or in Git.
+deploy branch is `step-05`, a fresh branch created from `main`; the five
+migrations created `sales` and `staging` there and loaded the demo year, and
+the Worker reads it through the branch's **pooled** endpoint. The dev branch is
+`step-05-dev`. The connection strings live in git-ignored files: `db/.env`
+holds `DATABASE_URL_OWNER` (the deploy branch's direct endpoint, used by the
+migration runner and the seed script), `DEPLOY_DATABASE_URL` (the pooled
+endpoint the Worker uses) and `DEV_DATABASE_URL_OWNER` (the dev branch, kept for
+experiments). `.dev.vars` holds the local Worker secrets; its `DATABASE_URL`
+currently names the deploy branch, because `cf` takes a new Worker's secrets
+from that file at the first deploy. No connection string is in this file or in
+Git.
 
 ## The flat spreadsheet and its anomalies
 
@@ -333,16 +338,108 @@ disagreeing, and an empty company being told so.
 
 ## Testing in Claude and ChatGPT
 
-Not tested against a client yet: the server is not deployed. Prompt 7 applies
-the migrations to the `step-05` branch, sets the `DATABASE_URL` secret,
-deploys, and records the prompts tried in each client and the `/mcp` URL used.
+Deployed on 13 December 2026 as `learn-mcp-step-05` at
+`https://learn-mcp-step-05.aleeayesha929.workers.dev/mcp`, after applying the
+five Neon migrations to the `step-05` branch and the auth migration to the
+remote D1 database. The Worker uses Smart Placement
+(`placement: { region: "aws:ap-southeast-1" }`): the auth database's primary is
+in Singapore and the token grant makes many small queries, so running beside it
+keeps the connector's connect step inside its deadline. Current version:
+`e22259c4-968c-4f6f-a129-50d55b5d9b6d`. An unauthenticated `GET /mcp` returns
+401 and `/.well-known/oauth-protected-resource` returns the server's metadata,
+so the route is live before sign-in.
+
+**In Claude**, six prompts against this server:
+
+1. *"Who am I?"* — called `who_am_i` and returned the user id, the company id
+   and the role `admin`.
+2. *"Use describe_schema to show me every table in the sales database, with its
+   columns, primary and foreign keys, and indexes. Then explain in one paragraph
+   why the keys are shaped that way."* — called `describe_schema` and named
+   `sales.customers`, `sales.categories`, `sales.products`, `sales.orders`,
+   `sales.order_items` and `staging.flat_sales`. It said the tool does not
+   report an index catalog, so the indexes it listed were the ones implied by
+   the primary and unique keys.
+3. *"Use answer_business_question with question = "monthly_revenue" and limit =
+   12 to show our revenue for every month. Tell me the total for the year."* —
+   called `answer_business_question` with `monthly_revenue`: twelve rows, 64
+   orders, 34,175.95 for the year.
+4. *"Which five products earned the most revenue? Use answer_business_question
+   with question = "top_products" and limit = 5. Include units sold and
+   revenue."* — called `answer_business_question` with `top_products`: 27-inch
+   Monitor, Ergonomic Chair, Shelving Unit, Standing Desk and Barcode Scanner,
+   23,017 together.
+5. *"The old spreadsheet showed one customer in two different cities. Use
+   compare_designs with question = "sales_by_city" to run it against the flat
+   sheet and the normalized tables, and explain exactly which rows disagree and
+   why the flat design allows it."* — called `compare_designs`, named
+   `staging.flat_sales` and `sales.customers`, and traced the disagreement to
+   order `SO-2026-0015`, which the sheet files under Dallas.
+6. *"Which month brought in the most revenue this year, and how did revenue
+   break down month by month?"* — made no new tool call; it reused the earlier
+   `monthly_revenue` result and charted it (November, 4,530.00).
+
+The capture for 4 (`top_products`) is not in this folder.
+
+**In ChatGPT**, two prompts, both against the same connector:
+
+1. *"Use the Learn MCP Step 05 connector. Call describe_schema and list the
+   tables with their primary and foreign keys. Then call answer_business_question
+   with question = "best_customers" and limit = 5. Show the exact result in a
+   table and do not add any calculations of your own."* — called both tools and
+   named the same six tables. The five customers came back as Northwind
+   6,335.00 over 8 orders, Bluebird 5,365.94 over 8, Delta 4,581.44 over 8,
+   Cedar 4,577.40 over 8 and Acme 3,723.22 over 9, with `truncated: true`.
+2. *"Call who_am_i, then call answer_business_question with question =
+   "monthly_revenue" and limit = 12. Show the exact tool result and do not
+   recompute any totals."* — called both tools and returned the twelve rows as
+   they came from the server. They add up to 34,175.95 over 64 orders, the same
+   figures Claude reported, and ChatGPT added no totals of its own.
+
+Acme is the useful cross-check: 9 orders and 3,723.22 is exactly what
+`compare_designs` counts for Austin in `claude-4.png`.
+
+**What the screenshots show:**
+
+- `claude.png` — `describe_schema` in Claude: the five `sales` tables and
+  `staging.flat_sales` with their keys, and why `org_id` leads every key.
+- `claude-2.png` — `monthly_revenue` for the twelve months, with the year total
+  34,175.95.
+- `claude-3.png` — `who_am_i` in Claude.
+- `claude-4.png` — `compare_designs` on `sales_by_city`, the Austin/Dallas
+  disagreement behind `SO-2026-0015`.
+- `claude-5.png` — the month-by-month follow-up, charted from the earlier
+  `monthly_revenue` result.
+- `chatgpt.png` — the schema keys and `best_customers` in ChatGPT.
+- `chatgpt-2.png` — `who_am_i` and the `monthly_revenue` rows in ChatGPT,
+  exactly as the tool returned them.
+
+## Running it
+
+From `step-05-relational-databases/`:
+
+| Command | What it does |
+| --- | --- |
+| `npm install` | installs the pinned dependencies |
+| `npm run dev` | runs the Worker locally with `cf dev`; point the MCP Inspector at its `/mcp` |
+| `npm test` | runs the Vitest suite in the Workers runtime |
+| `npm run db:migrate` | applies `db/migrations/` in order, one transaction per file, recording each checksum in `db_migrations` |
+| `npm run db:seed -- <company-id>` | copies the `stockroom-demo` rows into a company |
+| `npm run deploy` | deploys the Worker as `learn-mcp-step-05` |
+| `npm run typecheck` | regenerates the Worker types and runs `tsc` |
+
+`npm test` needs `.dev.vars.test`, whose `DATABASE_URL` names a separate Neon
+branch, because `test/global-setup.ts` drops and rebuilds the `sales` and
+`staging` schemas before it runs; never point it at the deploy branch. Deployed
+secrets come from `cf workers secrets update`, local ones from `.dev.vars`, and
+both stay out of Git.
 
 ## Practice answers
 
-`Practice: 1 ?, 2 ?, 3 ?, 4 ?, 5 ?, 6 ?, 7 ?, 8 ?, 9 ?, 10 ?, 11 ?, 12 ?, 13 ?, 14 ?, 15 ?`
+`Practice: 1 C, 2 A, 3 D, 4 B, 5 A, 6 C, 7 B, 8 D, 9 A, 10 C, 11 D, 12 C, 13 B, 14 B, 15 A`
 
 ## Reflection
 
-- What I learned:
-- What was hard, and how I got past it:
-- What I will learn next on my own:
+- **What I learned:** Each fact should live in one place. Normalizing the sales sheet into customers, categories, products, orders and order_items removed the two-cities and two-prices problems, and putting org_id in every key keeps one company's rows away from another's. The tools run fixed SQL, so the model never writes any.
+- **What was hard and how I got past it:** The connector failed to connect from Claude even though sign-in worked. I measured each stage and found the token request took about 10 seconds, right at Claude's deadline, because the auth database sits far from the Worker. I fixed it with Smart Placement and accepted that the sales tools are a little slower until Hyperdrive in step 6. ChatGPT also got a total wrong when it summarised, so I used prompts that ask it not to recompute numbers.
+- **What I will learn next on my own:** Hyperdrive and row-level security in step 6, so the database itself refuses cross-company reads and the connection to Neon is faster.

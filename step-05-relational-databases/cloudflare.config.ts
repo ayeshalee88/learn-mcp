@@ -19,6 +19,15 @@ export default defineConfig(({ mode }) => ({
     // by default for dates from 2026-08-04, so no compatibility flag is needed.
     compatibilityDate: "2026-12-08",
     entrypoint: "src/index.ts",
+    // Run the Worker beside the auth database. D1's primary for this database
+    // is in Cloudflare's Singapore data centre, and the OAuth token grant makes
+    // a long chain of small queries; from the default location (next to the
+    // caller) that chain can outlast a client's connect deadline. Pinning the
+    // Worker near the database makes each query cheap. The trade-off is that
+    // sales tools now cross the Pacific to Neon (us-west-2); step 6's Hyperdrive
+    // is what removes that cost. `aws:ap-southeast-1` is AWS Singapore, the
+    // nearest supported region to D1's primary.
+    placement: { region: "aws:ap-southeast-1" },
     observability: {
       enabled: true,
     },
