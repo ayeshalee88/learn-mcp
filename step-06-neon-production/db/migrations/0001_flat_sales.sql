@@ -1,0 +1,152 @@
+-- 0001: the flat sales spreadsheet, imported as it arrived.
+--
+-- One row is one order line. The customer's name, email and city, and the
+-- product's name, category and price, are repeated on every row, because that
+-- is how the spreadsheet stores them. A few rows hold several products in one
+-- cell, separated by "; " (and the price and quantity cells match that shape),
+-- so those rows break first normal form on purpose. Normalization starts in
+-- the next migration.
+--
+-- unit_price and quantity are text, not numeric, because a multi-product cell
+-- is text: the spreadsheet has no single number to type there. Do not build a
+-- tool on this table; it exists to show what the normalized schema fixes.
+
+create schema if not exists staging;
+
+create table staging.flat_sales (
+  row_id integer generated always as identity primary key,
+  order_id text not null,
+  order_date date not null,
+  customer_name text not null,
+  customer_email text not null,
+  customer_city text not null,
+  product_name text not null,
+  category text not null,
+  unit_price text not null,
+  quantity text not null
+);
+
+comment on table staging.flat_sales is
+  'Stockroom''s sales spreadsheet, imported one order line per row, before normalization.';
+
+insert into staging.flat_sales (order_id, order_date, customer_name, customer_email, customer_city, product_name, category, unit_price, quantity)
+values
+  ('SO-2026-0001', '2026-01-06', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Mechanical Keyboard', 'Electronics', '89.00', '2'),
+  ('SO-2026-0001', '2026-01-06', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'USB-C Cable', 'Accessories', '12.99', '4'),
+  ('SO-2026-0002', '2026-01-09', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Ergonomic Chair', 'Furniture', '289.00', '3'),
+  ('SO-2026-0003', '2026-01-14', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0003', '2026-01-14', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '6'),
+  ('SO-2026-0004', '2026-01-21', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', '27-inch Monitor', 'Electronics', '219.00', '4'),
+  ('SO-2026-0005', '2026-01-27', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Barcode Scanner', 'Electronics', '149.00', '2'),
+  ('SO-2026-0005', '2026-01-27', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'USB-C Cable', 'Accessories', '12.99', '2'),
+  ('SO-2026-0006', '2026-01-30', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'Shelving Unit', 'Storage', '129.00', '6'),
+  ('SO-2026-0007', '2026-02-03', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Wireless Mouse', 'Accessories', '24.99', '5'),
+  ('SO-2026-0008', '2026-02-06', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Standing Desk; Monitor Arm', 'Furniture; Accessories', '349.00; 79.00', '2; 2'),
+  ('SO-2026-0009', '2026-02-11', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Laptop Stand', 'Accessories', '39.50', '4'),
+  ('SO-2026-0010', '2026-02-17', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Ergonomic Chair', 'Furniture', '289.00', '2'),
+  ('SO-2026-0010', '2026-02-17', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Laptop Stand', 'Accessories', '39.50', '2'),
+  ('SO-2026-0011', '2026-02-20', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Wireless Mouse', 'Accessories', '24.99', '6'),
+  ('SO-2026-0011', '2026-02-20', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Mechanical Keyboard', 'Electronics', '89.00', '2'),
+  ('SO-2026-0012', '2026-02-25', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', '27-inch Monitor', 'Electronics', '219.00', '2'),
+  ('SO-2026-0012', '2026-02-25', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Monitor Arm', 'Accessories', '79.00', '2'),
+  ('SO-2026-0013', '2026-03-02', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0013', '2026-03-02', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '10'),
+  ('SO-2026-0014', '2026-03-07', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'Barcode Scanner', 'Electronics', '149.00', '3'),
+  ('SO-2026-0015', '2026-03-12', 'Acme Hardware', 'ops@acmehardware.example', 'Dallas', 'Wireless Mouse', 'Accessories', '24.99', '4'),
+  ('SO-2026-0016', '2026-03-16', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Ergonomic Chair', 'Furniture', '289.00', '1'),
+  ('SO-2026-0016', '2026-03-16', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Laptop Stand', 'Accessories', '39.50', '2'),
+  ('SO-2026-0017', '2026-03-23', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Shelving Unit', 'Storage', '129.00', '4'),
+  ('SO-2026-0017', '2026-03-23', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '4'),
+  ('SO-2026-0018', '2026-03-27', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', '27-inch Monitor', 'Electronics', '219.00', '3'),
+  ('SO-2026-0018', '2026-03-27', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'USB-C Cable', 'Accessories', '12.99', '6'),
+  ('SO-2026-0019', '2026-04-02', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Standing Desk', 'Furniture', '349.00', '1'),
+  ('SO-2026-0019', '2026-04-02', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Monitor Arm', 'Accessories', '79.00', '2'),
+  ('SO-2026-0020', '2026-04-08', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Mechanical Keyboard', 'Electronics', '89.00', '3'),
+  ('SO-2026-0020', '2026-04-08', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Wireless Mouse', 'Accessories', '24.99', '3'),
+  ('SO-2026-0021', '2026-04-13', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Barcode Scanner', 'Electronics', '149.00', '2'),
+  ('SO-2026-0021', '2026-04-13', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0022', '2026-04-20', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Ergonomic Chair', 'Furniture', '289.00', '2'),
+  ('SO-2026-0022', '2026-04-20', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Laptop Stand', 'Accessories', '39.50', '2'),
+  ('SO-2026-0023', '2026-04-27', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'Wireless Mouse', 'Accessories', '24.99', '8'),
+  ('SO-2026-0023', '2026-04-27', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'USB-C Cable', 'Accessories', '12.99', '8'),
+  ('SO-2026-0024', '2026-05-04', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', '27-inch Monitor', 'Electronics', '219.00', '2'),
+  ('SO-2026-0024', '2026-05-04', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Monitor Arm', 'Accessories', '79.00', '2'),
+  ('SO-2026-0025', '2026-05-08', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Label Printer', 'Electronics', '179.00', '2'),
+  ('SO-2026-0025', '2026-05-08', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '12'),
+  ('SO-2026-0026', '2026-05-15', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Shelving Unit', 'Storage', '129.00', '8'),
+  ('SO-2026-0027', '2026-05-19', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Barcode Scanner', 'Electronics', '149.00', '1'),
+  ('SO-2026-0027', '2026-05-19', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'USB-C Cable', 'Accessories', '12.99', '4'),
+  ('SO-2026-0027', '2026-05-19', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Mechanical Keyboard', 'Electronics', '89.00', '1'),
+  ('SO-2026-0028', '2026-05-26', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Standing Desk', 'Furniture', '349.00', '1'),
+  ('SO-2026-0028', '2026-05-26', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Ergonomic Chair', 'Furniture', '289.00', '1'),
+  ('SO-2026-0029', '2026-06-01', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', '27-inch Monitor', 'Electronics', '219.00', '3'),
+  ('SO-2026-0029', '2026-06-01', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Monitor Arm', 'Accessories', '79.00', '3'),
+  ('SO-2026-0030', '2026-06-05', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Wireless Mouse', 'Accessories', '24.99', '4'),
+  ('SO-2026-0030', '2026-06-05', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Laptop Stand', 'Accessories', '39.50', '2'),
+  ('SO-2026-0031', '2026-06-10', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0031', '2026-06-10', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '8'),
+  ('SO-2026-0032', '2026-06-16', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Mechanical Keyboard', 'Electronics', '89.00', '2'),
+  ('SO-2026-0032', '2026-06-16', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'USB-C Cable', 'Accessories', '12.99', '2'),
+  ('SO-2026-0033', '2026-06-22', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Ergonomic Chair', 'Furniture', '289.00', '2'),
+  ('SO-2026-0033', '2026-06-22', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Laptop Stand', 'Accessories', '39.50', '3'),
+  ('SO-2026-0034', '2026-06-29', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Barcode Scanner', 'Electronics', '149.00', '2'),
+  ('SO-2026-0035', '2026-07-03', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Standing Desk', 'Furniture', '349.00', '2'),
+  ('SO-2026-0035', '2026-07-03', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Monitor Arm', 'Accessories', '79.00', '2'),
+  ('SO-2026-0036', '2026-07-08', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', '27-inch Monitor', 'Electronics', '219.00', '2'),
+  ('SO-2026-0036', '2026-07-08', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'USB-C Cable', 'Accessories', '12.99', '4'),
+  ('SO-2026-0037', '2026-07-14', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0037', '2026-07-14', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '6'),
+  ('SO-2026-0038', '2026-07-20', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Ergonomic Chair', 'Furniture', '289.00', '1'),
+  ('SO-2026-0038', '2026-07-20', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Monitor Arm', 'Accessories', '79.00', '1'),
+  ('SO-2026-0039', '2026-07-27', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'Wireless Mouse', 'Accessories', '29.99', '6'),
+  ('SO-2026-0040', '2026-07-30', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Shelving Unit', 'Storage', '129.00', '3'),
+  ('SO-2026-0041', '2026-08-04', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', '27-inch Monitor', 'Electronics', '219.00', '4'),
+  ('SO-2026-0041', '2026-08-04', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Monitor Arm', 'Accessories', '79.00', '4'),
+  ('SO-2026-0042', '2026-08-10', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Label Printer; Shipping Tape (12-pack)', 'Electronics; Packaging', '179.00; 18.75', '2; 10'),
+  ('SO-2026-0042', '2026-08-10', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Barcode Scanner', 'Electronics', '149.00', '1'),
+  ('SO-2026-0043', '2026-08-17', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Laptop Stand', 'Accessories', '39.50', '5'),
+  ('SO-2026-0044', '2026-08-21', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Mechanical Keyboard', 'Electronics', '89.00', '3'),
+  ('SO-2026-0044', '2026-08-21', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Wireless Mouse', 'Accessories', '24.99', '3'),
+  ('SO-2026-0045', '2026-08-27', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Standing Desk', 'Furniture', '349.00', '1'),
+  ('SO-2026-0045', '2026-08-27', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Ergonomic Chair', 'Furniture', '289.00', '2'),
+  ('SO-2026-0046', '2026-09-02', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Barcode Scanner', 'Electronics', '149.00', '2'),
+  ('SO-2026-0046', '2026-09-02', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0047', '2026-09-09', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', '27-inch Monitor; Laptop Stand', 'Electronics; Accessories', '219.00; 39.50', '2; 2'),
+  ('SO-2026-0048', '2026-09-15', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Wireless Mouse', 'Accessories', '24.99', '4'),
+  ('SO-2026-0048', '2026-09-15', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Mechanical Keyboard', 'Electronics', '89.00', '1'),
+  ('SO-2026-0049', '2026-09-22', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Shelving Unit', 'Storage', '129.00', '5'),
+  ('SO-2026-0049', '2026-09-22', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '6'),
+  ('SO-2026-0050', '2026-09-28', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Ergonomic Chair', 'Furniture', '289.00', '1'),
+  ('SO-2026-0050', '2026-09-28', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Laptop Stand', 'Accessories', '39.50', '2'),
+  ('SO-2026-0051', '2026-10-05', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Standing Desk', 'Furniture', '349.00', '2'),
+  ('SO-2026-0051', '2026-10-05', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Monitor Arm', 'Accessories', '79.00', '2'),
+  ('SO-2026-0052', '2026-10-12', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', '27-inch Monitor', 'Electronics', '219.00', '3'),
+  ('SO-2026-0052', '2026-10-12', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Barcode Scanner', 'Electronics', '149.00', '1'),
+  ('SO-2026-0053', '2026-10-19', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Label Printer', 'Electronics', '179.00', '2'),
+  ('SO-2026-0053', '2026-10-19', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '12'),
+  ('SO-2026-0054', '2026-10-26', 'Evergreen Market', 'team@evergreenmarket.example', 'Seattle', 'Wireless Mouse; USB-C Cable', 'Accessories; Accessories', '24.99; 12.99', '10; 10'),
+  ('SO-2026-0055', '2026-10-30', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Ergonomic Chair', 'Furniture', '289.00', '2'),
+  ('SO-2026-0055', '2026-10-30', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Monitor Arm', 'Accessories', '79.00', '2'),
+  ('SO-2026-0056', '2026-11-04', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Mechanical Keyboard', 'Electronics', '89.00', '2'),
+  ('SO-2026-0056', '2026-11-04', 'Foxglove Retail', 'orders@foxgloveretail.example', 'Boston', 'Laptop Stand', 'Accessories', '39.50', '2'),
+  ('SO-2026-0057', '2026-11-09', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', '27-inch Monitor', 'Electronics', '219.00', '5'),
+  ('SO-2026-0057', '2026-11-09', 'Northwind Supply', 'orders@northwindsupply.example', 'Denver', 'Monitor Arm', 'Accessories', '79.00', '5'),
+  ('SO-2026-0058', '2026-11-16', 'Bluebird Grocers', 'buying@bluebirdgrocers.example', 'Portland', 'Shelving Unit', 'Storage', '129.00', '10'),
+  ('SO-2026-0059', '2026-11-20', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Standing Desk', 'Furniture', '349.00', '1'),
+  ('SO-2026-0059', '2026-11-20', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Ergonomic Chair', 'Furniture', '289.00', '1'),
+  ('SO-2026-0059', '2026-11-20', 'Cedar & Co.', 'hello@cedarandco.example', 'Chicago', 'Monitor Arm', 'Accessories', '79.00', '1'),
+  ('SO-2026-0060', '2026-11-25', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Barcode Scanner', 'Electronics', '149.00', '3'),
+  ('SO-2026-0060', '2026-11-25', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0060', '2026-11-25', 'Delta Tools', 'sales@deltatools.example', 'Atlanta', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '8'),
+  ('SO-2026-0061', '2026-12-01', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'Wireless Mouse', 'Accessories', '24.99', '6'),
+  ('SO-2026-0061', '2026-12-01', 'Acme Hardware', 'ops@acmehardware.example', 'Austin', 'USB-C Cable', 'Accessories', '12.99', '6'),
+  ('SO-2026-0062', '2026-12-03', 'Granite Works', 'accounts@graniteworks.example', 'Phoenix', 'Whiteboard (6 ft)', 'Furniture', '159.00', '1'),
+  ('SO-2026-0063', '2026-12-07', 'Iris Interiors', 'hello@irisinteriors.example', 'Minneapolis', 'Ergonomic Chair', 'Furniture', '289.00', '2'),
+  ('SO-2026-0063', '2026-12-07', 'Iris Interiors', 'hello@irisinteriors.example', 'Minneapolis', 'Laptop Stand', 'Accessories', '39.50', '2'),
+  ('SO-2026-0064', '2026-12-09', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Label Printer', 'Electronics', '179.00', '1'),
+  ('SO-2026-0064', '2026-12-09', 'Harbor Point', 'buying@harborpoint.example', 'San Diego', 'Shipping Tape (12-pack)', 'Packaging', '18.75', '6');
+
+comment on column staging.flat_sales.product_name is
+  'One product, or several separated by "; " in the rows that came from a merged spreadsheet cell.';
+comment on column staging.flat_sales.unit_price is
+  'Text because a multi-product row holds one price per product, separated by "; ".';
