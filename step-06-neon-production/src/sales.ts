@@ -1,5 +1,5 @@
 import type { Client } from "pg";
-import { withDatabase } from "./db";
+import { forTenant, withDatabase } from "./db";
 
 /**
  * The read-only business questions, and the schema they run against.
@@ -377,7 +377,7 @@ export async function answerQuestion(
   orgId: string,
   input: QuestionInput,
 ): Promise<ResultTable> {
-  return withDatabase((client) =>
+  return forTenant(orgId, (client) =>
     runQuestion(client, NORMALIZED_LINES, orgId, input),
   );
 }
@@ -396,7 +396,7 @@ export async function compareDesigns(
   orgId: string,
   input: QuestionInput,
 ): Promise<DesignComparison> {
-  return withDatabase(async (client) => {
+  return forTenant(orgId, async (client) => {
     const normalized = await runQuestion(
       client,
       NORMALIZED_LINES,

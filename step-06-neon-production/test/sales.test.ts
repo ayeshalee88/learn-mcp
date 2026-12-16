@@ -18,7 +18,7 @@ import {
  * two the flat sheet planted inconsistencies for.
  */
 
-const connectionString = env.DATABASE_URL;
+const connectionString = env.HYPERDRIVE.connectionString;
 const databaseConfigured =
   typeof connectionString === "string" &&
   connectionString.startsWith("postgres") &&
@@ -80,16 +80,23 @@ describe.skipIf(!databaseConfigured)("the read-only sales tools", () => {
     }
   });
 
-  it("answers every question without accepting SQL", async () => {
-    for (const { question, input } of INPUTS) {
-      const table = await answerQuestion(DEMO_ORG, input);
-      expect(table.columns.length, question).toBeGreaterThan(0);
-      // Every question returns rows for the demo company except the one
-      // filtered to a customer or product, which has matches too; a zero here
-      // would mean the query ran but found nothing.
-      expect(table.rows.length, question).toBeGreaterThan(0);
-    }
-  });
+  // Each question opens its own connection through the local Hyperdrive
+  // binding. Ten sequential connections can exceed Vitest's default timeout
+  // when the developer's link to Neon is slow.
+  it(
+    "answers every question without accepting SQL",
+    async () => {
+      for (const { question, input } of INPUTS) {
+        const table = await answerQuestion(DEMO_ORG, input);
+        expect(table.columns.length, question).toBeGreaterThan(0);
+        // Every question returns rows for the demo company except the one
+        // filtered to a customer or product, which has matches too; a zero here
+        // would mean the query ran but found nothing.
+        expect(table.rows.length, question).toBeGreaterThan(0);
+      }
+    },
+    90_000,
+  );
 
   it("totals the year and lists it by month", async () => {
     const table = await answerQuestion(DEMO_ORG, {

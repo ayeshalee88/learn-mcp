@@ -1,16 +1,17 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { withDatabase } from "../src/db";
+import { forTenant, withDatabase } from "../src/db";
 
 /**
  * Proof that the migrations ended where the walkthrough says they did.
  *
  * `test/global-setup.ts` drops the schemas and applies every migration again,
  * so these counts describe the files, not a copy of the database that may have
- * drifted. They only run when `.dev.vars.test` holds a real `DATABASE_URL`.
+ * drifted. They only run when the Hyperdrive local connection string is set to
+ * a real connector-role URL.
  */
 
-const connectionString = env.DATABASE_URL;
+const connectionString = env.HYPERDRIVE.connectionString;
 const databaseConfigured =
   typeof connectionString === "string" &&
   connectionString.startsWith("postgres") &&
@@ -19,7 +20,7 @@ const databaseConfigured =
 
 describe.skipIf(!databaseConfigured)("the normalized sample data", () => {
   it("loads one year of sales under the demo company", async () => {
-    const counts = await withDatabase(async (client) => {
+    const counts = await forTenant("stockroom-demo", async (client) => {
       const result = await client.query<{
         customers: number;
         categories: number;
@@ -65,7 +66,7 @@ describe.skipIf(!databaseConfigured)("the normalized sample data", () => {
   });
 
   it("keeps the price charged at sale time, whatever the catalogue says now", async () => {
-    const rows = await withDatabase(async (client) => {
+    const rows = await forTenant("stockroom-demo", async (client) => {
       const result = await client.query<{
         list_price: string;
         unit_price: string;

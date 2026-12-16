@@ -158,13 +158,17 @@ export async function migrate({
   }
 }
 
+type MigrateTarget = "production" | "dev";
+
 function parseArgs(argv: string[]): {
   dryRun: boolean;
   to?: string;
+  target: MigrateTarget;
   help: boolean;
 } {
   let dryRun = false;
   let to: string | undefined;
+  let target: MigrateTarget = "production";
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -175,38 +179,56 @@ function parseArgs(argv: string[]): {
       index += 1;
     } else if (arg !== undefined && arg.startsWith("--to=")) {
       to = arg.slice("--to=".length);
+    } else if (arg === "--target") {
+      const value = argv[index + 1];
+      if (value !== "production" && value !== "dev") {
+        throw new Error('--target must be "production" or "dev".');
+      }
+      target = value;
+      index += 1;
+    } else if (arg !== undefined && arg.startsWith("--target=")) {
+      const value = arg.slice("--target=".length);
+      if (value !== "production" && value !== "dev") {
+        throw new Error('--target must be "production" or "dev".');
+      }
+      target = value;
     } else {
-      return { dryRun, to, help: true };
+      return { dryRun, to, target, help: true };
     }
   }
 
-  return { dryRun, to, help: false };
+  return { dryRun, to, target, help: false };
 }
 
 async function main(): Promise<void> {
-  const { dryRun, to, help } = parseArgs(process.argv.slice(2));
+  const { dryRun, to, target, help } = parseArgs(process.argv.slice(2));
 
   if (help) {
     console.log(
       [
-        "Usage: npm run db:migrate -- [--dry-run] [--to <file>]",
+        "Usage: npm run db:migrate -- [--dry-run] [--to <file>] [--target <production|dev>]",
         "",
         "Applies db/migrations/*.sql in order, once each, and records them in",
-        "the db_migrations table. Reads DATABASE_URL_OWNER from db/.env.",
+        "the db_migrations table. Reads DATABASE_URL_OWNER from db/.env by",
+        "default, or DEV_DATABASE_URL_OWNER with --target dev.",
         "",
-        "  --dry-run   List the files that would run, without changing anything",
-        "  --to FILE   Stop after FILE",
+        "  --dry-run             List the files that would run, without changing anything",
+        "  --to FILE             Stop after FILE",
+        "  --target production   Use DATABASE_URL_OWNER (the default)",
+        "  --target dev          Use DEV_DATABASE_URL_OWNER",
       ].join("\n"),
     );
     return;
   }
 
   // The owner URL: migrations create schema, so they cannot run as the
-  // read-only app role the Worker uses.
-  const databaseUrl = process.env.DATABASE_URL_OWNER;
+  // read-only connector role the Worker uses.
+  const envVar =
+    target === "dev" ? "DEV_DATABASE_URL_OWNER" : "DATABASE_URL_OWNER";
+  const databaseUrl = process.env[envVar];
   if (databaseUrl === undefined || databaseUrl === "" || databaseUrl === "replace-me") {
     throw new Error(
-      "DATABASE_URL_OWNER is not set. Put the dev branch's direct (non-pooled) owner connection string in db/.env; see db/.env.example.",
+      `${envVar} is not set. Put the ${target} branch's direct (non-pooled) owner connection string in db/.env; see db/.env.example.`,
     );
   }
 

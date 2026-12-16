@@ -6,9 +6,12 @@ const DEPLOYED_ORIGIN = "https://learn-mcp-step-06.aleeayesha929.workers.dev";
  * The Worker's configuration, in TypeScript so the type checker sees every
  * binding before a deploy. `cf` reads this file for dev, build and deploy.
  *
- * Secrets (`BETTER_AUTH_SECRET` and the Neon `DATABASE_URL`) are declared with
- * `bindings.secret()`: the values live in `.dev.vars` locally and in Worker
- * secrets when deployed, never in this file or the repository.
+ * Secrets (`BETTER_AUTH_SECRET`) are declared with `bindings.secret()`: the
+ * value lives in `.dev.vars` locally and in Worker secrets when deployed, never
+ * in this file or the repository. The hyperdrive binding carries no password:
+ * Cloudflare stores it in the Hyperdrive config, and locally the connection
+ * string comes from CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE in
+ * the git-ignored `.env`/`.env.test` files.
  */
 export default defineConfig(({ mode }) => ({
   worker: {
@@ -51,9 +54,23 @@ export default defineConfig(({ mode }) => ({
       NOTES: bindings.kv({
         id: "a71021a7ea934d2b9383ca14162d1467",
       }),
-      // Neon Postgres, the business database from step 5 on. A secret, not a
-      // plain text binding, because it holds the database password.
-      DATABASE_URL: bindings.secret(),
+      // Neon Postgres, the business database from step 5 on, reached through
+      // Hyperdrive so Cloudflare pools connections in front of Neon. Replace
+      // the placeholder id with the id printed by `npx cf hyperdrive create`.
+      // Query caching is off in that Hyperdrive config: the cache keys on SQL
+      // text and parameters, not on session settings such as `app.tenant_id`.
+      // Row-level security makes the same query return different rows per
+      // company, so a cached result for one company could otherwise be served
+      // to another company that runs the same query with the same parameters.
+      HYPERDRIVE: bindings.hyperdrive({
+        id: "replace-me-with-hyperdrive-config-id",
+        dev: {
+          // Only a fallback so tests can start and skip when no `.env` exists.
+          // The real local connection string is read from
+          // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE.
+          connectionString: "postgresql://replace-me",
+        },
+      }),
     },
   },
 }));

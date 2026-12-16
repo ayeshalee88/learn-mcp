@@ -8,7 +8,7 @@ const PROTOCOL_VERSION = "2026-07-28";
 const CONCURRENT_CALLS = 20;
 
 /** The sales tools need the business database; the notes tests do not. */
-const databaseUrl = env.DATABASE_URL;
+const databaseUrl = env.HYPERDRIVE.connectionString;
 const databaseConfigured =
   typeof databaseUrl === "string" &&
   databaseUrl.startsWith("postgres") &&

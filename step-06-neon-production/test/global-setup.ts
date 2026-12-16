@@ -13,10 +13,12 @@ import { migrate } from "../scripts/migrate";
  * disposable by design and must never hold data worth keeping.
  *
  * `db/.env` supplies `TEST_DATABASE_URL` (the branch's direct endpoint as its
- * owner). The Worker itself connects with `DATABASE_URL` from `.dev.vars.test`,
- * which should point at the same branch as the app role. When the values are
- * still placeholders the tests are skipped, so a fresh clone can run the rest
- * of the suite before Neon is set up.
+ * owner). The Worker itself reaches the same branch through the Hyperdrive
+ * binding's local connection string,
+ * `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` in `.env.test`
+ * (a git-ignored file), as the connector role. When the values are still
+ * placeholders the tests are skipped, so a fresh clone can run the rest of the
+ * suite before Neon is set up.
  */
 
 const ENV_FILE = fileURLToPath(new URL("../db/.env", import.meta.url).href);
@@ -64,7 +66,7 @@ export async function setup(): Promise<void> {
 
   if (!isConfigured(databaseUrl)) {
     console.warn(
-      "[test db] TEST_DATABASE_URL is not set in db/.env, so the database tests will be skipped. Add the test branch's direct owner URL to db/.env and its app URL to .dev.vars.test, then run npm test again.",
+      "[test db] TEST_DATABASE_URL is not set in db/.env, so the database tests will be skipped. Add the test branch's direct owner URL to db/.env and its connector-role URL to CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE in .env.test, then run npm test again.",
     );
     return;
   }
