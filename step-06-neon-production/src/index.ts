@@ -663,7 +663,7 @@ function createServer({ authInfo }: McpRequestContext) {
     async () => {
       let tables;
       try {
-        tables = await describeSchema();
+        tables = await describeSchema(caller.orgId);
       } catch {
         return errorResult(
           "The business database could not be read, so the schema is unavailable. Try again in a moment.",

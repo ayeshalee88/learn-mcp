@@ -35,6 +35,12 @@ const MIGRATIONS_DIR = fileURLToPath(
 // Any stable number works; it only has to be the same for every migrator of
 // this database.
 const ADVISORY_LOCK_KEY = 721087;
+// The demo company the seed migration loads. Row-level security is forced on
+// every business table, so a migration that reads or writes business rows must
+// set a company for its transaction just as the tools do. On Neon the owner
+// role also has BYPASSRLS, but setting it here keeps the migration files
+// correct on a role that does not.
+const MIGRATION_TENANT = "stockroom-demo";
 
 export type MigrateOptions = {
   databaseUrl: string;
@@ -129,6 +135,10 @@ export async function migrate({
       } else {
         await client.query("begin");
         try {
+          await client.query(
+            "select set_config('app.tenant_id', $1, true)",
+            [MIGRATION_TENANT],
+          );
           await client.query(sql);
           await client.query(
             "insert into db_migrations (name, checksum) values ($1, $2)",

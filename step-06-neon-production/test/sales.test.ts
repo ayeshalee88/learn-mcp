@@ -96,7 +96,7 @@ describe.skipIf(!databaseConfigured)("the sales tools", () => {
   });
 
   it("describes the live catalog, not a copy of it", async () => {
-    const tables = await describeSchema();
+    const tables = await describeSchema(DEMO_ORG);
 
     expect(tables.map((table) => `${table.schema}.${table.table}`)).toEqual([
       "sales.customers",

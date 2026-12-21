@@ -105,92 +105,121 @@ const COPIES = [
   },
 ];
 
+async function setTenant(companyId) {
+  await client.query("select set_config('app.tenant_id', $1, true)", [companyId]);
+}
+
+let alreadySeeded = false;
+let seeded = null;
+
 try {
-  const demo = await client.query(
-    "select count(*)::int as customers from sales.customers where org_id = $1",
-    [DEMO_ORG_ID],
-  );
-
-  if (demo.rows[0].customers === 0) {
-    fail(
-      "The demo company has no data, so there is nothing to copy. Run `npm run db:migrate` first, with DATABASE_URL_OWNER pointing at the same branch as this script.",
+  await client.query("begin");
+  try {
+    // Row-level security is forced on every business table, so the owner role
+    // sets the company for its transaction just as the tools do. First read
+    // the demo company into temporary tables, which are not under RLS.
+    await setTenant(DEMO_ORG_ID);
+    const demo = await client.query(
+      "select count(*)::int as customers from sales.customers where org_id = $1",
+      [DEMO_ORG_ID],
     );
-  }
+    const demoCustomers = demo.rows[0].customers;
 
-  const target = await client.query(
-    "select count(*)::int as customers from sales.customers where org_id = $1",
-    [orgId],
-  );
+    if (demoCustomers === 0) {
+      await client.query("rollback");
+      fail(
+        "The demo company has no data, so there is nothing to copy. Run `npm run db:migrate` first, with DATABASE_URL_OWNER pointing at the same branch as this script.",
+      );
+    }
 
-  if (target.rows[0].customers > 0) {
-    // Distinguish "I already seeded this company" from "this company has its
-    // own data", because copying demo ids into a populated company would
-    // attach demo orders to whichever customer happened to have id 1.
-    const overlap = await client.query(
-      `select count(*)::int as seeded
-         from sales.customers demo
-        where demo.org_id = $2
-          and exists (
+    for (const { table, columns } of COPIES) {
+      await client.query(
+        `create temp table demo_${table} on commit drop as
+         select ${columns} from sales.${table} where org_id = $1`,
+        [DEMO_ORG_ID],
+      );
+    }
+
+    // Now switch the transaction to the target company. A single transaction
+    // can change `app.tenant_id` with set_config(..., true), so the target
+    // check and the inserts both run as the company being seeded.
+    await setTenant(orgId);
+    const target = await client.query(
+      "select count(*)::int as customers from sales.customers where org_id = $1",
+      [orgId],
+    );
+
+    if (target.rows[0].customers > 0) {
+      // Distinguish "I already seeded this company" from "this company has its
+      // own data", because copying demo ids into a populated company would
+      // attach demo orders to whichever customer happened to have id 1.
+      const overlap = await client.query(
+        `select count(*)::int as seeded
+           from demo_customers demo
+          where exists (
             select 1 from sales.customers mine
              where mine.org_id = $1 and mine.email = demo.email
           )`,
-      [orgId, DEMO_ORG_ID],
-    );
-
-    if (
-      overlap.rows[0].seeded === demo.rows[0].customers &&
-      target.rows[0].customers === demo.rows[0].customers
-    ) {
-      console.log(
-        `Company ${orgId} already has the demo data (${demo.rows[0].customers} customers); nothing to do.`,
+        [orgId],
       );
-      process.exit(0);
-    }
 
-    fail(
-      `Company ${orgId} already has ${target.rows[0].customers} customer(s) that are not the demo's. This script only seeds an empty company, because reusing the demo's ids in a populated company would link the wrong customer to the wrong order. Nothing was changed.`,
-    );
-  }
+      await client.query("rollback");
 
-  await client.query("begin");
-  try {
-    const copied = {};
-    for (const { table, columns } of COPIES) {
-      const result = await client.query(
-        `insert into sales.${table} (org_id, ${columns})
-         select $1, ${columns} from sales.${table} where org_id = $2
-         on conflict do nothing`,
-        [orgId, DEMO_ORG_ID],
+      if (
+        overlap.rows[0].seeded === demoCustomers &&
+        target.rows[0].customers === demoCustomers
+      ) {
+        alreadySeeded = true;
+      } else {
+        fail(
+          `Company ${orgId} already has ${target.rows[0].customers} customer(s) that are not the demo's. This script only seeds an empty company, because reusing the demo's ids in a populated company would link the wrong customer to the wrong order. Nothing was changed.`,
+        );
+      }
+    } else {
+      const copied = {};
+      for (const { table, columns } of COPIES) {
+        const result = await client.query(
+          `insert into sales.${table} (org_id, ${columns})
+           select $1, ${columns} from demo_${table}
+           on conflict do nothing`,
+          [orgId],
+        );
+        copied[table] = result.rowCount;
+      }
+
+      const counts = await client.query(
+        `select
+           (select count(*)::int from sales.customers where org_id = $1) as customers,
+           (select count(*)::int from sales.categories where org_id = $1) as categories,
+           (select count(*)::int from sales.products where org_id = $1) as products,
+           (select count(*)::int from sales.orders where org_id = $1) as orders,
+           (select count(*)::int from sales.order_items where org_id = $1) as order_items`,
+        [orgId],
       );
-      copied[table] = result.rowCount;
+
+      await client.query("commit");
+      seeded = { copied, totals: counts.rows[0] };
     }
-    await client.query("commit");
-
-    const counts = await client.query(
-      `select
-         (select count(*)::int from sales.customers where org_id = $1) as customers,
-         (select count(*)::int from sales.categories where org_id = $1) as categories,
-         (select count(*)::int from sales.products where org_id = $1) as products,
-         (select count(*)::int from sales.orders where org_id = $1) as orders,
-         (select count(*)::int from sales.order_items where org_id = $1) as order_items`,
-      [orgId],
-    );
-    const totals = counts.rows[0];
-
-    console.log(`Seeded company ${orgId} from the demo company:`);
-    console.log(
-      `  inserted ${copied.customers} customers, ${copied.categories} categories, ${copied.products} products, ${copied.orders} orders, ${copied.order_items} order lines`,
-    );
-    console.log(
-      `  the company now has ${totals.customers} customers, ${totals.categories} categories, ${totals.products} products, ${totals.orders} orders, ${totals.order_items} order lines`,
-    );
-    console.log(
-      "  sign in again (or reconnect the client) if the tools still show an empty company.",
-    );
   } catch (error) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => {});
     throw error;
   }
 } finally {
   await client.end();
+}
+
+if (alreadySeeded) {
+  console.log(`Company ${orgId} already has the demo data; nothing to do.`);
+} else if (seeded !== null) {
+  const { copied, totals } = seeded;
+  console.log(`Seeded company ${orgId} from the demo company:`);
+  console.log(
+    `  inserted ${copied.customers} customers, ${copied.categories} categories, ${copied.products} products, ${copied.orders} orders, ${copied.order_items} order lines`,
+  );
+  console.log(
+    `  the company now has ${totals.customers} customers, ${totals.categories} categories, ${totals.products} products, ${totals.orders} orders, ${totals.order_items} order lines`,
+  );
+  console.log(
+    "  sign in again (or reconnect the client) if the tools still show an empty company.",
+  );
 }

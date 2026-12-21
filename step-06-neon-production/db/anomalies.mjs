@@ -15,6 +15,14 @@ async function show(label, sql, params = []) {
 }
 
 await client.connect();
+// Row-level security is forced on every business table, so this owner-side
+// script sets the demo company for its transaction just as the tools do. The
+// simulations below use savepoints inside this transaction and are all rolled
+// back at the end, so the demo data is never changed.
+await client.query("begin");
+await client.query("select set_config('app.tenant_id', $1, true)", [
+  "stockroom-demo",
+]);
 try {
   heading("The imported sheet");
   await show("Shape", `
@@ -52,7 +60,7 @@ try {
   `);
 
   console.log("\nSimulate Acme moving to Round Rock and updating only one row:");
-  await client.query("begin");
+  await client.query("savepoint simulate_update");
   try {
     const updated = await client.query(`
       update staging.flat_sales
@@ -73,11 +81,11 @@ try {
       order by customer_city
     `);
   } finally {
-    await client.query("rollback");
+    await client.query("rollback to savepoint simulate_update");
   }
 
   heading("Insert anomaly: a customer cannot exist without an order line");
-  await client.query("begin");
+  await client.query("savepoint simulate_insert");
   try {
     await client.query("savepoint before_rejected_insert");
     try {
@@ -106,11 +114,11 @@ try {
       where customer_email = 'hello@pinecrest.example'
     `);
   } finally {
-    await client.query("rollback");
+    await client.query("rollback to savepoint simulate_insert");
   }
 
   heading("Delete anomaly: deleting an order line deletes the customer or product");
-  await client.query("begin");
+  await client.query("savepoint simulate_delete_customer");
   try {
     await show("Granite Works before", `
       select customer_name, customer_email, customer_city, order_id, product_name
@@ -129,10 +137,10 @@ try {
       where customer_email = 'accounts@graniteworks.example'
     `);
   } finally {
-    await client.query("rollback");
+    await client.query("rollback to savepoint simulate_delete_customer");
   }
 
-  await client.query("begin");
+  await client.query("savepoint simulate_delete_product");
   try {
     await show("Whiteboard (6 ft) before", `
       select row_id, order_id, product_name, unit_price
@@ -151,8 +159,9 @@ try {
       where product_name = 'Whiteboard (6 ft)'
     `);
   } finally {
-    await client.query("rollback");
+    await client.query("rollback to savepoint simulate_delete_product");
   }
 } finally {
+  await client.query("rollback").catch(() => {});
   await client.end();
 }

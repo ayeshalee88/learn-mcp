@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import type { Client } from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { forTenant, withDatabase } from "../src/db";
 
 /**
@@ -208,6 +208,157 @@ describe.skipIf(!databaseConfigured)("Neon Postgres from the Worker", () => {
           ["another-company", 99999, "Other Co", "other@example.com", "Paris"],
         );
       }),
-    ).rejects.toThrow(/row-level security/i);
+    ).rejects.toThrow(/code 42501/);
+  });
+
+  it("keeps SECURITY DEFINER functions, unsafe views and materialized views out of reach", async () => {
+    const functions = await withDatabase(async (client) => {
+      const result = await client.query<{
+        schema_name: string;
+        name: string;
+        prosecdef: boolean;
+        connector_execute: boolean;
+        public_execute: boolean;
+      }>(
+        `select n.nspname as schema_name,
+                p.proname as name,
+                p.prosecdef,
+                has_function_privilege('stockroom_connector', p.oid, 'EXECUTE') as connector_execute,
+                has_function_privilege('public', p.oid, 'EXECUTE') as public_execute
+           from pg_proc p
+           join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname in ('sales', 'staging')
+             or (p.prosecdef
+                 and n.nspname not in ('pg_catalog', 'information_schema')
+                 and n.nspname not like 'pg_toast%')
+          order by 1, 2`,
+      );
+      return result.rows;
+    });
+
+    const probeFunction = functions.find(
+      (row) =>
+        row.schema_name === "staging" && row.name === "gap_probe_function",
+    );
+    expect(probeFunction?.prosecdef).toBe(true);
+    for (const row of functions) {
+      expect(row.connector_execute, `${row.schema_name}.${row.name}`).toBe(
+        false,
+      );
+      expect(row.public_execute, `${row.schema_name}.${row.name}`).toBe(false);
+    }
+
+    // A global default rule (not per-schema) must remove PUBLIC's built-in
+    // EXECUTE on future functions; otherwise the probe function above would
+    // be executable through PUBLIC the moment it was created.
+    const defaultFunctionGrants = await withDatabase(async (client) => {
+      const result = await client.query<{ grantee: string }>(
+        `select case when a.grantee = 0 then 'PUBLIC'
+                     else pg_get_userbyid(a.grantee) end as grantee
+           from pg_default_acl d
+           cross join lateral aclexplode(d.defaclacl) a
+          where d.defaclrole = (
+                  select relowner from pg_class
+                   where oid = 'sales.orders'::regclass
+                )
+            and d.defaclnamespace = 0
+            and d.defaclobjtype = 'f'`,
+      );
+      return result.rows.map((row) => row.grantee);
+    });
+    expect(defaultFunctionGrants.length).toBeGreaterThan(0);
+    expect(defaultFunctionGrants).not.toContain("PUBLIC");
+    expect(defaultFunctionGrants).not.toContain("stockroom_connector");
+
+    const views = await withDatabase(async (client) => {
+      const result = await client.query<{
+        schema_name: string;
+        name: string;
+        kind: string;
+        options: string;
+        connector_select: boolean;
+      }>(
+        `select n.nspname as schema_name,
+                c.relname as name,
+                c.relkind::text as kind,
+                coalesce(array_to_string(c.reloptions, ','), '') as options,
+                has_table_privilege('stockroom_connector', c.oid, 'SELECT') as connector_select
+           from pg_class c
+           join pg_namespace n on n.oid = c.relnamespace
+          where c.relkind in ('v', 'm')
+            and n.nspname not in ('pg_catalog', 'information_schema')
+          order by 1, 2`,
+      );
+      return result.rows;
+    });
+
+    const probeView = views.find((row) => row.name === "gap_probe_view");
+    const probeMatview = views.find(
+      (row) => row.name === "gap_probe_matview",
+    );
+    expect(probeView?.connector_select).toBe(false);
+    expect(probeMatview?.connector_select).toBe(false);
+    for (const view of views) {
+      if (!view.connector_select) continue;
+      expect(view.kind, view.name).toBe("v");
+      expect(view.options, view.name).toContain("security_invoker=true");
+    }
+
+    await expect(
+      withDatabase((client) =>
+        client.query("select * from staging.gap_probe_view"),
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      withDatabase((client) =>
+        client.query("select * from staging.gap_probe_matview"),
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      withDatabase((client) =>
+        client.query("select staging.gap_probe_function()"),
+      ),
+    ).rejects.toThrow(/permission denied/i);
+  });
+
+  it("keeps row values out of logs and errors when a query fails", async () => {
+    const logged: string[] = [];
+    const spy = vi
+      .spyOn(console, "error")
+      .mockImplementation((...args: unknown[]) => {
+        logged.push(args.map((arg) => String(arg)).join(" "));
+      });
+    const secret = "secret-row-value@example.com";
+    let thrown = "";
+
+    try {
+      await forTenant("test-log-probe", async (client) => {
+        await client.query(
+          `insert into sales.customers (org_id, customer_id, name, email, city)
+           values ($1, 1, 'Probe', $2, 'Nowhere')`,
+          ["test-log-probe", secret],
+        );
+        await client.query(
+          `insert into sales.customers (org_id, customer_id, name, email, city)
+           values ($1, 2, 'Probe', $2, 'Nowhere')`,
+          ["test-log-probe", secret],
+        );
+      });
+      throw new Error("expected the duplicate insert to fail");
+    } catch (error) {
+      thrown = error instanceof Error ? error.message : String(error);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(thrown).toMatch(/code 23505/);
+    expect(thrown).not.toContain(secret);
+    expect(thrown).not.toMatch(/duplicate key|customers_org_id_email_key/i);
+    expect(logged.join(" ")).not.toContain(secret);
+    for (const line of logged) {
+      expect(line).not.toMatch(
+        /duplicate key|customers_org_id_email_key|secret-row-value/i,
+      );
+    }
   });
 });

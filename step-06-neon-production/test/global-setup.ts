@@ -94,6 +94,36 @@ export async function setup(): Promise<void> {
     log: (message) => console.log(`[test db] ${message}`),
   });
 
+  // Objects that would step around row-level security if the connector could
+  // reach them. They are created after the migrations, as the owner, so the
+  // gap tests prove both the current grants and the default privileges a
+  // future migration inherits (book lesson 19.10). The test schemas are
+  // dropped on the next run, so these probes never outlive the test branch.
+  const probeClient = new Client({ connectionString: databaseUrl });
+  probeClient.on("error", (error: Error) => {
+    console.error("[test db] probe connection error:", error.message);
+  });
+  await probeClient.connect();
+  try {
+    await probeClient.query(`
+      create function staging.gap_probe_function()
+      returns integer
+      language sql
+      security definer
+      as 'select 1'
+    `);
+    await probeClient.query(`
+      create view staging.gap_probe_view as
+      select org_id from sales.orders
+    `);
+    await probeClient.query(`
+      create materialized view staging.gap_probe_matview as
+      select org_id from sales.orders
+    `);
+  } finally {
+    await probeClient.end();
+  }
+
   console.log(
     `[test db] ready: ${result.applied.length} migration(s) applied to the test branch.`,
   );

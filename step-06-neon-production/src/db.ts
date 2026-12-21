@@ -2,6 +2,23 @@ import { env } from "cloudflare:workers";
 import { Client, type QueryResultRow } from "pg";
 
 /**
+ * A short error label for logs, never the message or detail.
+ *
+ * PostgreSQL error messages and `detail` fields can echo row values (a unique
+ * violation names the conflicting value, for example). Logs belong in a shared
+ * place, so they record only a code or error class, never a row.
+ */
+function errorLabel(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    const code = "code" in error ? (error as { code?: unknown }).code : undefined;
+    if (typeof code === "string" && code !== "") return `code ${code}`;
+    const name = "name" in error ? (error as { name?: unknown }).name : undefined;
+    if (typeof name === "string" && name !== "") return name;
+  }
+  return "unknown error";
+}
+
+/**
  * Opens one connection to Neon for the length of a tool call.
  *
  * The Worker reaches Neon through its `HYPERDRIVE` binding: Cloudflare pools
@@ -35,7 +52,7 @@ export async function withDatabase<T>(
 
   const client = new Client({ connectionString });
   client.on("error", (error: Error) => {
-    console.error("Neon connection error:", error.message);
+    console.error("Neon connection error:", errorLabel(error));
   });
 
   await client.connect();
@@ -44,10 +61,7 @@ export async function withDatabase<T>(
     return await run(client);
   } finally {
     await client.end().catch((error: unknown) => {
-      console.error(
-        "Closing the Neon connection failed:",
-        error instanceof Error ? error.message : String(error),
-      );
+      console.error("Closing the Neon connection failed:", errorLabel(error));
     });
   }
 }
@@ -79,12 +93,12 @@ export async function forTenant<T>(
       await client.query("rollback").catch((rollbackError: unknown) => {
         console.error(
           "Rolling back the tenant transaction failed:",
-          rollbackError instanceof Error
-            ? rollbackError.message
-            : String(rollbackError),
+          errorLabel(rollbackError),
         );
       });
-      throw error;
+      // The raw PostgreSQL error can echo row values in its message or
+      // detail. Re-throw only a short label, so no caller can leak a row.
+      throw new Error(`Database query failed (${errorLabel(error)}).`);
     }
   });
 }

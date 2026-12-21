@@ -1,5 +1,5 @@
 import type { Client } from "pg";
-import { forTenant, withDatabase } from "./db";
+import { forTenant } from "./db";
 
 /**
  * The read-only business questions, and the schema they run against.
@@ -571,7 +571,7 @@ export async function listOrders(
     params.push(value);
     return `$${params.length}`;
   };
-  const conditions = ["orders.org_id = $1"];
+  const conditions: string[] = [];
 
   if (input.from !== undefined) {
     conditions.push(
@@ -594,7 +594,7 @@ export async function listOrders(
         join sales.products matching_products
           on matching_products.org_id = matching_items.org_id
          and matching_products.product_id = matching_items.product_id
-       where matching_items.org_id = orders.org_id
+       where matching_items.org_id = $1
          and matching_items.order_id = orders.order_id
          and lower(matching_products.name) = lower(${productParam})
     )`);
@@ -608,6 +608,10 @@ export async function listOrders(
   }
 
   const limitParam = addParam(input.limit + 1);
+  const filters =
+    conditions.length === 0
+      ? ""
+      : `\n      and ${conditions.join("\n      and ")}`;
   const sql = `
     select
       orders.order_id,
@@ -624,7 +628,7 @@ export async function listOrders(
     join sales.order_items items
       on items.org_id = orders.org_id
      and items.order_id = orders.order_id
-    where ${conditions.join("\n      and ")}
+    where orders.org_id = $1${filters}
     group by
       orders.org_id,
       orders.order_id,
@@ -1105,8 +1109,8 @@ async function collectAnomalies(
  * own definition rather than a copy in code that could drift from the
  * migrations.
  */
-export async function describeSchema(): Promise<SchemaTable[]> {
-  return withDatabase(async (client) => {
+export async function describeSchema(orgId: string): Promise<SchemaTable[]> {
+  return forTenant(orgId, async (client) => {
     const columns = await client.query<{
       table_schema: string;
       table_name: string;
