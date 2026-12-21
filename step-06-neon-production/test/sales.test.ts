@@ -3,8 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   answerQuestion,
   compareDesigns,
+  decodeOrderCursor,
   describeSchema,
+  getSalesSummary,
+  listOrders,
   QUESTION_NAMES,
+  SUMMARY_GROUPS,
   validateQuestionInput,
   type QuestionInput,
 } from "../src/sales";
@@ -151,6 +155,143 @@ describe.skipIf(!databaseConfigured)("the read-only sales tools", () => {
     const dates = table.rows.map((row) => String(row.order_date));
     expect([...dates].sort()).toEqual(dates);
   });
+
+  it("rejects an orders cursor it did not issue", () => {
+    expect(decodeOrderCursor("not-a-cursor")).toBeNull();
+    expect(decodeOrderCursor("orders.v1.bm90")).toBeNull();
+    expect(decodeOrderCursor("orders.v1.")).toBeNull();
+  });
+
+  it(
+    "pages through orders newest first without repeating one",
+    async () => {
+      const first = await listOrders(DEMO_ORG, { limit: 5 });
+      expect(first.orders).toHaveLength(5);
+      expect(first.truncated).toBe(true);
+      expect(first.nextCursor).toBeDefined();
+      expect(decodeOrderCursor(first.nextCursor ?? "")).not.toBeNull();
+
+      expect(first.orders[0]).toMatchObject({
+        orderId: "SO-2026-0064",
+        orderDate: "2026-12-09",
+        customerName: "Harbor Point",
+        customerEmail: "buying@harborpoint.example",
+        lines: 2,
+        units: 7,
+        total: 291.5,
+      });
+
+      const second = await listOrders(DEMO_ORG, {
+        limit: 5,
+        cursor: first.nextCursor,
+      });
+      expect(second.orders).toHaveLength(5);
+      expect(second.truncated).toBe(true);
+
+      const firstIds = new Set(first.orders.map((order) => order.orderId));
+      for (const order of second.orders) {
+        expect(firstIds.has(order.orderId)).toBe(false);
+      }
+
+      const keys = [...first.orders, ...second.orders].map(
+        (order) => `${order.orderDate}|${order.orderId}`,
+      );
+      expect([...keys].sort().reverse()).toEqual(keys);
+    },
+    90_000,
+  );
+
+  it(
+    "filters orders by date range, customer and product",
+    async () => {
+      const january = await listOrders(DEMO_ORG, {
+        from: "2026-01-01",
+        to: "2026-01-31",
+        limit: 50,
+      });
+      expect(january.orders).toHaveLength(6);
+      expect(
+        january.orders.every((order) => order.orderDate.startsWith("2026-01")),
+      ).toBe(true);
+      expect(january.truncated).toBe(false);
+      expect(january.nextCursor).toBeUndefined();
+
+      const acme = await listOrders(DEMO_ORG, {
+        customerEmail: "OPS@acmehardware.example",
+        limit: 50,
+      });
+      expect(acme.orders.length).toBeGreaterThan(1);
+      expect(
+        acme.orders.every(
+          (order) =>
+            order.customerEmail.toLowerCase() === "ops@acmehardware.example",
+        ),
+      ).toBe(true);
+
+      const mouseOrders = await listOrders(DEMO_ORG, {
+        productName: "wireless mouse",
+        limit: 50,
+      });
+      const mouseIds = mouseOrders.orders.map((order) => order.orderId);
+      expect(mouseIds).toContain("SO-2026-0007");
+      expect(mouseIds).not.toContain("SO-2026-0002");
+
+      // The filter picks orders containing the product; its totals still cover
+      // every line on the order, not just the matching product.
+      const mixed = mouseOrders.orders.find(
+        (order) => order.orderId === "SO-2026-0020",
+      );
+      expect(mixed).toMatchObject({ lines: 2, units: 6, total: 341.97 });
+    },
+    90_000,
+  );
+
+  it(
+    "summarizes sales by month, product and customer",
+    async () => {
+      expect(SUMMARY_GROUPS).toEqual(["month", "product", "customer"]);
+
+      const byMonth = await getSalesSummary(DEMO_ORG, {
+        groupBy: "month",
+        limit: 5,
+      });
+      expect(byMonth.columns).toEqual(["month", "orders", "revenue"]);
+      expect(byMonth.rows).toHaveLength(12);
+      expect(byMonth.truncated).toBe(false);
+      const total = byMonth.rows.reduce(
+        (sum, row) => sum + Number(row.revenue),
+        0,
+      );
+      expect(total).toBeCloseTo(34175.95, 2);
+
+      const byProduct = await getSalesSummary(DEMO_ORG, {
+        groupBy: "product",
+        limit: 3,
+      });
+      expect(byProduct.columns).toEqual([
+        "product",
+        "category",
+        "units",
+        "revenue",
+      ]);
+      expect(byProduct.rows).toHaveLength(3);
+      expect(byProduct.truncated).toBe(true);
+
+      const byCustomer = await getSalesSummary(DEMO_ORG, {
+        groupBy: "customer",
+        limit: 3,
+      });
+      expect(byCustomer.columns).toEqual([
+        "customer_email",
+        "city",
+        "orders",
+        "revenue",
+      ]);
+      expect(byCustomer.rows).toHaveLength(3);
+      expect(byCustomer.truncated).toBe(true);
+    },
+    90_000,
+  );
 
   it("names the missing parameter instead of running a half query", () => {
     expect(

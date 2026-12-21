@@ -25,12 +25,20 @@ import {
 import {
   answerQuestion,
   compareDesigns,
+  decodeOrderCursor,
   describeSchema,
+  getSalesSummary,
+  isIsoDate,
+  listOrders,
   questionDescription,
   QUESTION_NAMES,
+  SUMMARY_GROUPS,
   validateQuestionInput,
+  type OrderPage,
   type QuestionInput,
   type ResultTable,
+  type SalesSummary,
+  type SummaryGroup,
 } from "./sales";
 import { z } from "zod";
 
@@ -277,6 +285,77 @@ const businessQuestionSchema = z.object({
     ),
 });
 
+const isoDateSchema = z
+  .string({ error: "Dates must use YYYY-MM-DD format." })
+  .refine(
+    isIsoDate,
+    "Use a real calendar date in YYYY-MM-DD format, for example 2026-01-31.",
+  );
+
+const listOrdersInputSchema = z.object({
+  from: isoDateSchema
+    .optional()
+    .describe("Earliest order date to include, inclusive, as YYYY-MM-DD."),
+  to: isoDateSchema
+    .optional()
+    .describe("Latest order date to include, inclusive, as YYYY-MM-DD."),
+  customerEmail: z
+    .string({ error: "customerEmail must be a customer's email address." })
+    .trim()
+    .min(3, "customerEmail is too short to be an email address.")
+    .max(200, "customerEmail is too long to be an email address.")
+    .optional()
+    .describe(
+      "Only orders placed by this customer, matched against their email without regard to case.",
+    ),
+  productName: z
+    .string({ error: "productName must be a product's name." })
+    .trim()
+    .min(1, "productName cannot be empty.")
+    .max(200, "productName is too long to be a product name.")
+    .optional()
+    .describe(
+      "Only orders that contain this product, matched against its exact name without regard to case. An order's totals still cover all of its products.",
+    ),
+  limit: z
+    .number({ error: "limit must be a whole number from 1 to 50." })
+    .int("limit must be a whole number from 1 to 50.")
+    .min(1, "limit must be at least 1.")
+    .max(50, "limit must be 50 or fewer.")
+    .default(20)
+    .describe("How many orders to return per page, from 1 to 50. Defaults to 20."),
+  cursor: z
+    .string({
+      error: "cursor must be a string from an earlier list_orders result.",
+    })
+    .min(1, "cursor cannot be empty; omit it to get the first page.")
+    .max(
+      1024,
+      "cursor is too long to be one this server issued; omit it to get the first page.",
+    )
+    .optional()
+    .describe(
+      "The nextCursor from an earlier list_orders result. Omit it to get the first page.",
+    ),
+});
+
+const salesSummaryInputSchema = z.object({
+  groupBy: z
+    .enum(SUMMARY_GROUPS)
+    .describe(
+      "How to total the sales: month gives revenue and order count per month; product ranks products by revenue with category and units; customer ranks customers by revenue with city and order count.",
+    ),
+  limit: z
+    .number({ error: "limit must be a whole number from 1 to 50." })
+    .int("limit must be a whole number from 1 to 50.")
+    .min(1, "limit must be at least 1.")
+    .max(50, "limit must be 50 or fewer.")
+    .default(10)
+    .describe(
+      "How many rows to return when grouping by product or customer, from 1 to 50. Defaults to 10. Grouping by month returns every month in the data, at most 12 rows.",
+    ),
+});
+
 const resultTableSchema = z.object({
   columns: z.array(z.string()),
   rows: z.array(z.record(z.string(), z.unknown())),
@@ -350,6 +429,8 @@ const CURSOR_INVALID =
   "That cursor is not one list_notes issued. Call list_notes without a cursor to start from the newest notes.";
 const CURSOR_UNREADABLE =
   "The notes list could not be read with that cursor. Call list_notes without a cursor to start from the newest notes; if that also fails, try again in a moment.";
+const ORDER_CURSOR_INVALID =
+  "That cursor is not one list_orders issued. Call list_orders without a cursor to start from the newest orders.";
 
 /**
  * Builds a fresh MCP server for one request.
@@ -717,6 +798,155 @@ function createServer({ authInfo }: McpRequestContext) {
       return {
         content: [{ type: "text", text }],
         structuredContent: comparison,
+      };
+    },
+  );
+
+  server.registerTool(
+    "list_orders",
+    {
+      title: "List orders",
+      description:
+        "List the signed-in user's orders, newest first, one row per order with its date, customer, line count, units and total. Filter by a date range (from and to, inclusive), a customer's email, or a product the order contains. Results are paged: each page has at most limit orders (1 to 50), and if the result includes a nextCursor, call list_orders again with the same filters and that cursor for the next page. Use this when the user asks to see, browse or page through orders, or filter orders by date, customer or product; use answer_business_question or get_sales_summary for totals instead.",
+      inputSchema: listOrdersInputSchema,
+      outputSchema: z.object({
+        orders: z.array(
+          z.object({
+            orderId: z.string(),
+            orderDate: z.string(),
+            customerName: z.string(),
+            customerEmail: z.string(),
+            lines: z.number().int(),
+            units: z.number().int(),
+            total: z.number(),
+          }),
+        ),
+        nextCursor: z.string().optional(),
+        truncated: z.boolean(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ from, to, customerEmail, productName, limit, cursor }) => {
+      if (from !== undefined && to !== undefined && from > to) {
+        return errorResult(
+          `from (${from}) must be on or before to (${to}). Call list_orders again with the dates in order.`,
+        );
+      }
+      if (cursor !== undefined && decodeOrderCursor(cursor) === null) {
+        return errorResult(ORDER_CURSOR_INVALID);
+      }
+
+      let page: OrderPage;
+      try {
+        page = await listOrders(caller.orgId, {
+          from,
+          to,
+          customerEmail,
+          productName,
+          limit,
+          cursor,
+        });
+      } catch {
+        return errorResult(
+          "The business database could not be read, so the orders were not listed. Try again in a moment.",
+        );
+      }
+
+      const table: ResultTable = {
+        columns: [
+          "order_id",
+          "order_date",
+          "customer_name",
+          "customer_email",
+          "lines",
+          "units",
+          "total",
+        ],
+        rows: page.orders.map((order) => ({
+          order_id: order.orderId,
+          order_date: order.orderDate,
+          customer_name: order.customerName,
+          customer_email: order.customerEmail,
+          lines: order.lines,
+          units: order.units,
+          total: order.total,
+        })),
+        truncated: page.truncated,
+      };
+
+      let text: string;
+      if (page.orders.length === 0) {
+        text =
+          cursor === undefined
+            ? "No orders matched those filters."
+            : "No more orders after this cursor. Omit the cursor to start again from the newest orders.";
+      } else {
+        const more =
+          page.nextCursor === undefined
+            ? ""
+            : `\n\nMore orders exist. Call list_orders again with the same filters and cursor "${page.nextCursor}".`;
+        text = `Showing ${page.orders.length} order(s), newest first:\n${tableToText(table)}${more}`;
+      }
+
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: page,
+      };
+    },
+  );
+
+  server.registerTool(
+    "get_sales_summary",
+    {
+      title: "Get a sales summary",
+      description:
+        "Summarize the signed-in user's sales by month, product or customer, using the same fixed queries as answer_business_question. By month: revenue and order count per month. By product: top products by revenue with category and units. By customer: top customers by revenue with city and order count. Use this for totals and rankings; use list_orders to browse individual orders. Results are scoped to the caller's company and capped by limit (grouping by month returns every month, at most 12 rows).",
+      inputSchema: salesSummaryInputSchema,
+      outputSchema: z.object({
+        groupBy: z.enum(SUMMARY_GROUPS),
+        columns: z.array(z.string()),
+        rows: z.array(z.record(z.string(), z.unknown())),
+        truncated: z.boolean(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ groupBy, limit }) => {
+      let summary: SalesSummary;
+      try {
+        summary = await getSalesSummary(caller.orgId, { groupBy, limit });
+      } catch {
+        return errorResult(
+          "The business database could not be read, so the summary was not calculated. Try again in a moment.",
+        );
+      }
+
+      const label: Record<SummaryGroup, string> = {
+        month: "Revenue and order count by month.",
+        product: "Products ranked by revenue, with category and units.",
+        customer: "Customers ranked by revenue, with city and order count.",
+      };
+      const more = summary.truncated
+        ? `\n\nShowing ${limit} row(s); more exist. Raise limit for the rest.`
+        : "";
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${label[groupBy]}\n\n${tableToText(summary)}${more}`,
+          },
+        ],
+        structuredContent: summary,
       };
     },
   );

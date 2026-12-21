@@ -42,6 +42,44 @@ export type ResultTable = {
   truncated: boolean;
 };
 
+export const SUMMARY_GROUPS = ["month", "product", "customer"] as const;
+
+export type SummaryGroup = (typeof SUMMARY_GROUPS)[number];
+
+export type OrderListInput = {
+  from?: string;
+  to?: string;
+  customerEmail?: string;
+  productName?: string;
+  limit: number;
+  cursor?: string;
+};
+
+export type OrderListItem = {
+  orderId: string;
+  orderDate: string;
+  customerName: string;
+  customerEmail: string;
+  lines: number;
+  units: number;
+  total: number;
+};
+
+export type OrderPage = {
+  orders: OrderListItem[];
+  nextCursor?: string;
+  truncated: boolean;
+};
+
+export type SalesSummaryInput = {
+  groupBy: SummaryGroup;
+  limit: number;
+};
+
+export type SalesSummary = ResultTable & {
+  groupBy: SummaryGroup;
+};
+
 export type Anomaly = {
   kind: string;
   summary: string;
@@ -380,6 +418,239 @@ export async function answerQuestion(
   return forTenant(orgId, (client) =>
     runQuestion(client, NORMALIZED_LINES, orgId, input),
   );
+}
+
+/** True for a real calendar date in YYYY-MM-DD form (rejects 2026-02-30). */
+export function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const date = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+  );
+}
+
+const ORDER_CURSOR_PREFIX = "orders.v1.";
+const MAX_ORDER_CURSOR_LENGTH = 1024;
+
+type OrderCursor = {
+  orderDate: string;
+  orderId: string;
+};
+
+/**
+ * The cursor is the keyset position of the last order on a page: newest first
+ * by (order_date, order_id). Keyset paging does not slow down on later pages
+ * the way OFFSET does, and an order inserted while the caller pages cannot
+ * shift rows onto a later page twice.
+ */
+export function encodeOrderCursor(orderDate: string, orderId: string): string {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ d: orderDate, i: orderId }),
+  );
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  const base64 = btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return `${ORDER_CURSOR_PREFIX}${base64}`;
+}
+
+/** Returns null for anything this server did not issue as an orders cursor. */
+export function decodeOrderCursor(cursor: string): OrderCursor | null {
+  if (
+    !cursor.startsWith(ORDER_CURSOR_PREFIX) ||
+    cursor.length > MAX_ORDER_CURSOR_LENGTH
+  ) {
+    return null;
+  }
+
+  const base64 = cursor
+    .slice(ORDER_CURSOR_PREFIX.length)
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+
+  if (base64 === "") {
+    return null;
+  }
+
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  try {
+    const binary = atob(base64 + padding);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof parsed !== "object" || parsed === null) {
+      return null;
+    }
+    const { d, i } = parsed as { d?: unknown; i?: unknown };
+    if (typeof d !== "string" || !isIsoDate(d)) {
+      return null;
+    }
+    if (typeof i !== "string" || i.length === 0 || i.length > 200) {
+      return null;
+    }
+    return { orderDate: d, orderId: i };
+  } catch {
+    return null;
+  }
+}
+
+type OrderListRow = {
+  order_id: string;
+  order_date: string;
+  customer_name: string;
+  customer_email: string;
+  lines: number;
+  units: number;
+  total: number;
+};
+
+/**
+ * Lists this company's orders, newest first, one row per order.
+ *
+ * Every filter is a bound parameter and every table is joined on org_id as
+ * well as its key. The product filter selects whole orders that contain that
+ * product (via EXISTS), so an order's totals still cover all of its lines
+ * rather than only the matching product. The page asks for one extra row to
+ * learn whether a next cursor exists without running a second query.
+ */
+export async function listOrders(
+  orgId: string,
+  input: OrderListInput,
+): Promise<OrderPage> {
+  const cursor =
+    input.cursor === undefined ? null : decodeOrderCursor(input.cursor);
+  if (input.cursor !== undefined && cursor === null) {
+    throw new Error("listOrders received a cursor it did not issue.");
+  }
+
+  const params: unknown[] = [orgId];
+  const addParam = (value: unknown): string => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  const conditions = ["orders.org_id = $1"];
+
+  if (input.from !== undefined) {
+    conditions.push(
+      `orders.order_date >= ${addParam(input.from)}::date`,
+    );
+  }
+  if (input.to !== undefined) {
+    conditions.push(`orders.order_date <= ${addParam(input.to)}::date`);
+  }
+  if (input.customerEmail !== undefined) {
+    conditions.push(
+      `lower(customers.email) = lower(${addParam(input.customerEmail)})`,
+    );
+  }
+  if (input.productName !== undefined) {
+    const productParam = addParam(input.productName);
+    conditions.push(`exists (
+      select 1
+        from sales.order_items matching_items
+        join sales.products matching_products
+          on matching_products.org_id = matching_items.org_id
+         and matching_products.product_id = matching_items.product_id
+       where matching_items.org_id = orders.org_id
+         and matching_items.order_id = orders.order_id
+         and lower(matching_products.name) = lower(${productParam})
+    )`);
+  }
+  if (cursor !== null) {
+    const dateParam = addParam(cursor.orderDate);
+    const idParam = addParam(cursor.orderId);
+    conditions.push(
+      `(orders.order_date, orders.order_id) < (${dateParam}::date, ${idParam})`,
+    );
+  }
+
+  const limitParam = addParam(input.limit + 1);
+  const sql = `
+    select
+      orders.order_id,
+      orders.order_date::text as order_date,
+      customers.name as customer_name,
+      customers.email as customer_email,
+      count(*)::int as lines,
+      sum(items.quantity)::int as units,
+      round(sum(items.quantity * items.unit_price), 2)::float8 as total
+    from sales.orders orders
+    join sales.customers customers
+      on customers.org_id = orders.org_id
+     and customers.customer_id = orders.customer_id
+    join sales.order_items items
+      on items.org_id = orders.org_id
+     and items.order_id = orders.order_id
+    where ${conditions.join("\n      and ")}
+    group by
+      orders.org_id,
+      orders.order_id,
+      orders.order_date,
+      customers.name,
+      customers.email
+    order by orders.order_date desc, orders.order_id desc
+    limit ${limitParam}
+  `;
+
+  return forTenant(orgId, async (client) => {
+    const result = await client.query<OrderListRow>(sql, params);
+    const truncated = result.rows.length > input.limit;
+    const rows = truncated ? result.rows.slice(0, input.limit) : result.rows;
+    const last = rows[rows.length - 1];
+    const nextCursor =
+      truncated && last !== undefined
+        ? encodeOrderCursor(last.order_date, last.order_id)
+        : undefined;
+
+    return {
+      orders: rows.map((row) => ({
+        orderId: row.order_id,
+        orderDate: row.order_date,
+        customerName: row.customer_name,
+        customerEmail: row.customer_email,
+        lines: row.lines,
+        units: row.units,
+        total: row.total,
+      })),
+      truncated,
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+    };
+  });
+}
+
+const SUMMARY_QUESTIONS: Record<SummaryGroup, QuestionName> = {
+  month: "monthly_revenue",
+  product: "top_products",
+  customer: "best_customers",
+};
+
+/**
+ * Totals this company's sales by month, product or customer.
+ *
+ * Each choice runs the same fixed query as the matching question in
+ * `answer_business_question`, so the two tools can never drift apart.
+ */
+export async function getSalesSummary(
+  orgId: string,
+  input: SalesSummaryInput,
+): Promise<SalesSummary> {
+  const question = SUMMARY_QUESTIONS[input.groupBy];
+  const table = await forTenant(orgId, (client) =>
+    runQuestion(client, NORMALIZED_LINES, orgId, {
+      question,
+      limit: input.limit,
+    }),
+  );
+  return { groupBy: input.groupBy, ...table };
 }
 
 /**

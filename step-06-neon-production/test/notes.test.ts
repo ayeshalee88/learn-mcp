@@ -192,8 +192,10 @@ describe("the server's tools", () => {
       "delete_note",
       "describe_schema",
       "get_note",
+      "get_sales_summary",
       "list_company_members",
       "list_notes",
+      "list_orders",
       "who_am_i",
     ]);
 
@@ -201,6 +203,8 @@ describe("the server's tools", () => {
       "answer_business_question",
       "compare_designs",
       "describe_schema",
+      "get_sales_summary",
+      "list_orders",
       "list_notes",
       "get_note",
       "who_am_i",
@@ -212,11 +216,13 @@ describe("the server's tools", () => {
       expect(tool?.annotations?.openWorldHint).toBe(false);
     }
 
-    // The three sales tools are also idempotent: asking twice changes nothing.
+    // The sales tools are also idempotent: asking twice changes nothing.
     for (const name of [
       "answer_business_question",
       "compare_designs",
       "describe_schema",
+      "get_sales_summary",
+      "list_orders",
     ]) {
       expect(byName.get(name)?.annotations?.idempotentHint).toBe(true);
     }
@@ -233,6 +239,31 @@ describe("the server's tools", () => {
       "question",
     ]);
     expect(questionInput?.properties?.question?.enum).toHaveLength(10);
+
+    const ordersInput = byName.get("list_orders")?.inputSchema as
+      | { properties?: Record<string, { enum?: unknown[] }> }
+      | undefined;
+    expect(Object.keys(ordersInput?.properties ?? {}).sort()).toEqual([
+      "cursor",
+      "customerEmail",
+      "from",
+      "limit",
+      "productName",
+      "to",
+    ]);
+
+    const summaryInput = byName.get("get_sales_summary")?.inputSchema as
+      | { properties?: Record<string, { enum?: unknown[] }> }
+      | undefined;
+    expect(Object.keys(summaryInput?.properties ?? {}).sort()).toEqual([
+      "groupBy",
+      "limit",
+    ]);
+    expect(summaryInput?.properties?.groupBy?.enum).toEqual([
+      "month",
+      "product",
+      "customer",
+    ]);
 
     expect(byName.get("create_note")?.annotations).toMatchObject({
       readOnlyHint: false,
@@ -301,8 +332,40 @@ describe("the server's tools", () => {
       expect(comparison.structuredContent?.anomalies[0]?.kind).toBe(
         "company_has_no_orders",
       );
+
+      const orders = await once(() =>
+        callTool<{ orders: unknown[]; truncated: boolean }>("list_orders", {}),
+      );
+      expect(orders.isError, orders.content[0]?.text).toBeUndefined();
+      expect(orders.structuredContent?.orders).toEqual([]);
+      expect(orders.structuredContent?.truncated).toBe(false);
+
+      const summary = await once(() =>
+        callTool<{ groupBy: string; rows: unknown[]; truncated: boolean }>(
+          "get_sales_summary",
+          { groupBy: "month" },
+        ),
+      );
+      expect(summary.isError, summary.content[0]?.text).toBeUndefined();
+      expect(summary.structuredContent?.groupBy).toBe("month");
+      expect(summary.structuredContent?.rows).toEqual([]);
+      expect(summary.structuredContent?.truncated).toBe(false);
     },
+    90_000,
   );
+
+  it("refuses an invalid orders cursor or date range before querying", async () => {
+    const badCursor = await callTool("list_orders", { cursor: "not-a-cursor" });
+    expect(badCursor.isError).toBe(true);
+    expect(badCursor.content[0]?.text).toContain("cursor");
+
+    const badRange = await callTool("list_orders", {
+      from: "2026-02-01",
+      to: "2026-01-01",
+    });
+    expect(badRange.isError).toBe(true);
+    expect(badRange.content[0]?.text).toContain("from");
+  });
 
   it("creates a note and returns an ID the client can use", async () => {
     const text =

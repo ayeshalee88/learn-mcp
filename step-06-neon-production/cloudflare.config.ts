@@ -63,7 +63,7 @@ export default defineConfig(({ mode }) => ({
       // company, so a cached result for one company could otherwise be served
       // to another company that runs the same query with the same parameters.
       HYPERDRIVE: bindings.hyperdrive({
-        id: "replace-me-with-hyperdrive-config-id",
+        id: "e3872f93967e455583f5be5964f311f8",
         dev: {
           // Only a fallback so tests can start and skip when no `.env` exists.
           // The real local connection string is read from
