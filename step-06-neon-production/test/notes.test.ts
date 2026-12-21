@@ -189,6 +189,7 @@ describe("the server's tools", () => {
       "answer_business_question",
       "compare_designs",
       "create_note",
+      "create_order",
       "delete_note",
       "describe_schema",
       "get_note",
@@ -264,6 +265,22 @@ describe("the server's tools", () => {
       "product",
       "customer",
     ]);
+
+    const createOrderInput = byName.get("create_order")?.inputSchema as
+      | { properties?: Record<string, unknown> }
+      | undefined;
+    expect(Object.keys(createOrderInput?.properties ?? {}).sort()).toEqual([
+      "customerEmail",
+      "items",
+      "orderDate",
+    ]);
+
+    expect(byName.get("create_order")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
 
     expect(byName.get("create_note")?.annotations).toMatchObject({
       readOnlyHint: false,
@@ -350,6 +367,13 @@ describe("the server's tools", () => {
       expect(summary.structuredContent?.groupBy).toBe("month");
       expect(summary.structuredContent?.rows).toEqual([]);
       expect(summary.structuredContent?.truncated).toBe(false);
+
+      const create = await callTool("create_order", {
+        customerEmail: "buyer@example.com",
+        items: [{ productName: "Wireless Mouse", quantity: 1 }],
+      });
+      expect(create.isError).toBe(true);
+      expect(create.content[0]?.text).toContain("No customer with email");
     },
     90_000,
   );

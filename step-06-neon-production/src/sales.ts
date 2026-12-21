@@ -80,6 +80,40 @@ export type SalesSummary = ResultTable & {
   groupBy: SummaryGroup;
 };
 
+export type CreateOrderItemInput = {
+  productName: string;
+  quantity: number;
+};
+
+export type CreateOrderInput = {
+  customerEmail: string;
+  orderDate: string;
+  items: CreateOrderItemInput[];
+};
+
+export type CreatedOrderItem = {
+  lineNo: number;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+};
+
+export type CreatedOrder = {
+  orderId: string;
+  orderDate: string;
+  customerName: string;
+  customerEmail: string;
+  lines: number;
+  units: number;
+  total: number;
+  items: CreatedOrderItem[];
+};
+
+export type CreateOrderResult =
+  | { outcome: "created"; order: CreatedOrder }
+  | { outcome: "invalid"; message: string };
+
 export type Anomaly = {
   kind: string;
   summary: string;
@@ -651,6 +685,209 @@ export async function getSalesSummary(
     }),
   );
   return { groupBy: input.groupBy, ...table };
+}
+
+export const MAX_ORDER_ITEMS = 50;
+export const MAX_ITEM_QUANTITY = 10_000;
+
+type CustomerRow = {
+  customer_id: number;
+  name: string;
+  email: string;
+};
+
+type ProductRow = {
+  product_id: number;
+  name: string;
+  list_price: string;
+};
+
+/** Returns a message the model can act on, or null when the order is usable. */
+function validateCreateOrderInput(input: CreateOrderInput): string | null {
+  if (!isIsoDate(input.orderDate)) {
+    return "orderDate must be a real calendar date in YYYY-MM-DD format, for example 2026-12-21.";
+  }
+
+  const customerEmail = input.customerEmail.trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(customerEmail)) {
+    return `customerEmail "${customerEmail}" is not an email address. Pass the customer's email as stored in the customers table.`;
+  }
+
+  if (input.items.length === 0) {
+    return 'create_order needs at least one item. Call it again with items such as [{"productName":"Wireless Mouse","quantity":2}].';
+  }
+  if (input.items.length > MAX_ORDER_ITEMS) {
+    return `create_order accepts at most ${MAX_ORDER_ITEMS} different products in one order. Split this into smaller orders.`;
+  }
+
+  const seen = new Set<string>();
+  for (const item of input.items) {
+    const productName = item.productName.trim();
+    if (productName === "") {
+      return "Every item needs a productName. Pass the product's exact name as the catalogue stores it.";
+    }
+    if (
+      !Number.isInteger(item.quantity) ||
+      item.quantity < 1 ||
+      item.quantity > MAX_ITEM_QUANTITY
+    ) {
+      return `The quantity for "${productName}" must be a whole number from 1 to ${MAX_ITEM_QUANTITY}.`;
+    }
+
+    const key = productName.toLowerCase();
+    if (seen.has(key)) {
+      return `items lists "${productName}" more than once. Combine the quantities into one item and call create_order again.`;
+    }
+    seen.add(key);
+  }
+
+  return null;
+}
+
+function newOrderId(orderDate: string): string {
+  const year = orderDate.slice(0, 4);
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  const suffix = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `SO-${year}-${suffix}`;
+}
+
+/**
+ * Creates one order and all of its lines in a single transaction.
+ *
+ * Validation happens inside the same transaction as the writes: the customer
+ * and every product must belong to the caller's company, quantities and names
+ * are checked, and the line price is copied from `sales.products.list_price`
+ * at this moment. An invalid input returns a message and writes nothing; a
+ * database failure throws, and `forTenant` rolls the whole order back, so an
+ * order header can never survive without its lines.
+ */
+export async function createOrder(
+  orgId: string,
+  input: CreateOrderInput,
+): Promise<CreateOrderResult> {
+  const problem = validateCreateOrderInput(input);
+  if (problem !== null) {
+    return { outcome: "invalid", message: problem };
+  }
+
+  const customerEmail = input.customerEmail.trim();
+  const itemNames = input.items.map((item) => item.productName.trim());
+  const lowerNames = itemNames.map((name) => name.toLowerCase());
+
+  return forTenant(orgId, async (client) => {
+    const customerResult = await client.query<CustomerRow>(
+      `select customer_id, name, email
+         from sales.customers
+        where org_id = $1
+          and lower(email) = lower($2)
+        limit 1`,
+      [orgId, customerEmail],
+    );
+    const customer = customerResult.rows[0];
+    if (customer === undefined) {
+      return {
+        outcome: "invalid" as const,
+        message: `No customer with email "${customerEmail}" exists in your company. Check the address with list_orders or answer_business_question (question "best_customers"), then call create_order again.`,
+      };
+    }
+
+    const productResult = await client.query<ProductRow>(
+      `select product_id, name, list_price::text as list_price
+         from sales.products
+        where org_id = $1
+          and lower(name) = any($2::text[])`,
+      [orgId, lowerNames],
+    );
+    const productsByName = new Map(
+      productResult.rows.map((row) => [row.name.toLowerCase(), row]),
+    );
+
+    const missing: string[] = [];
+    const lines: Array<{
+      product: ProductRow;
+      quantity: number;
+      unitPriceCents: number;
+    }> = [];
+
+    for (const item of input.items) {
+      const productName = item.productName.trim();
+      const product = productsByName.get(productName.toLowerCase());
+      if (product === undefined) {
+        missing.push(productName);
+        continue;
+      }
+      lines.push({
+        product,
+        quantity: item.quantity,
+        unitPriceCents: Math.round(Number(product.list_price) * 100),
+      });
+    }
+
+    if (missing.length > 0) {
+      const names = missing.map((name) => `"${name}"`).join(", ");
+      return {
+        outcome: "invalid" as const,
+        message: `No product named ${names} exists in your company. Check the exact names with get_sales_summary (groupBy "product") or answer_business_question (question "top_products"), then call create_order again.`,
+      };
+    }
+
+    const orderId = newOrderId(input.orderDate);
+    await client.query(
+      `insert into sales.orders (org_id, order_id, customer_id, order_date)
+       values ($1, $2, $3, $4::date)`,
+      [orgId, orderId, customer.customer_id, input.orderDate],
+    );
+
+    // One statement inserts every line. The price comes from the catalogue row
+    // read above, never from the model or a total it calculated.
+    const values: string[] = [];
+    const itemParams: unknown[] = [orgId, orderId];
+    for (const [index, line] of lines.entries()) {
+      const lineNoParam = itemParams.push(index + 1);
+      const productParam = itemParams.push(line.product.product_id);
+      const quantityParam = itemParams.push(line.quantity);
+      const priceParam = itemParams.push(line.product.list_price);
+      values.push(
+        `($1, $2, $${lineNoParam}, $${productParam}, $${quantityParam}, $${priceParam})`,
+      );
+    }
+
+    await client.query(
+      `insert into sales.order_items
+         (org_id, order_id, line_no, product_id, quantity, unit_price)
+       values ${values.join(", ")}`,
+      itemParams,
+    );
+
+    const items: CreatedOrderItem[] = lines.map((line, index) => ({
+      lineNo: index + 1,
+      productName: line.product.name,
+      quantity: line.quantity,
+      unitPrice: line.unitPriceCents / 100,
+      lineTotal: (line.unitPriceCents * line.quantity) / 100,
+    }));
+    const totalCents = lines.reduce(
+      (sum, line) => sum + line.unitPriceCents * line.quantity,
+      0,
+    );
+    const units = lines.reduce((sum, line) => sum + line.quantity, 0);
+
+    return {
+      outcome: "created" as const,
+      order: {
+        orderId,
+        orderDate: input.orderDate,
+        customerName: customer.name,
+        customerEmail: customer.email,
+        lines: items.length,
+        units,
+        total: totalCents / 100,
+        items,
+      },
+    };
+  });
 }
 
 /**

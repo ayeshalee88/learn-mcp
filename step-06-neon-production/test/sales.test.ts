@@ -1,8 +1,10 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { forTenant } from "../src/db";
 import {
   answerQuestion,
   compareDesigns,
+  createOrder,
   decodeOrderCursor,
   describeSchema,
   getSalesSummary,
@@ -14,7 +16,7 @@ import {
 } from "../src/sales";
 
 /**
- * The three read-only tools, run against the migrated test branch.
+ * The sales tools, run against the migrated test branch.
  *
  * The migrations load the year of sales under `stockroom-demo`, so every
  * answer here is about that company. A question that needs a customer or a
@@ -30,6 +32,47 @@ const databaseConfigured =
   !connectionString.includes("ep-xxx");
 
 const DEMO_ORG = "stockroom-demo";
+const CREATE_ORG = "test-create-order";
+
+/**
+ * A tiny company of its own, so a write test never changes the demo totals the
+ * read tests assert and never races another test file.
+ */
+async function countCreateOrderRows(): Promise<{
+  orders: number;
+  items: number;
+}> {
+  return forTenant(CREATE_ORG, async (client) => {
+    const result = await client.query<{ orders: number; items: number }>(
+      `select
+         (select count(*)::int from sales.orders where org_id = $1) as orders,
+         (select count(*)::int from sales.order_items where org_id = $1) as items`,
+      [CREATE_ORG],
+    );
+    return result.rows[0];
+  });
+}
+
+async function seedCreateOrderCompany(): Promise<void> {
+  await forTenant(CREATE_ORG, async (client) => {
+    await client.query(
+      `insert into sales.customers (org_id, customer_id, name, email, city)
+       values ($1, 1, $2, $3, $4)`,
+      [CREATE_ORG, "Create Order Customer", "create-order@example.com", "Lahore"],
+    );
+    await client.query(
+      `insert into sales.categories (org_id, category_id, name)
+       values ($1, 1, $2)`,
+      [CREATE_ORG, "Test Category"],
+    );
+    await client.query(
+      `insert into sales.products
+         (org_id, product_id, category_id, name, list_price)
+       values ($1, 1, 1, $2, $3), ($1, 2, 1, $4, $5)`,
+      [CREATE_ORG, "Test Widget", "24.99", "Test Gadget", "10.50"],
+    );
+  });
+}
 
 /** One input per question, with the two required names filled in. */
 const INPUTS: Array<{ question: QuestionInput["question"]; input: QuestionInput }> =
@@ -43,7 +86,11 @@ const INPUTS: Array<{ question: QuestionInput["question"]; input: QuestionInput 
     return { question, input };
   });
 
-describe.skipIf(!databaseConfigured)("the read-only sales tools", () => {
+describe.skipIf(!databaseConfigured)("the sales tools", () => {
+  beforeAll(async () => {
+    await seedCreateOrderCompany();
+  }, 90_000);
+
   it("offers exactly ten fixed questions", () => {
     expect(QUESTION_NAMES).toHaveLength(10);
   });
@@ -289,6 +336,174 @@ describe.skipIf(!databaseConfigured)("the read-only sales tools", () => {
       ]);
       expect(byCustomer.rows).toHaveLength(3);
       expect(byCustomer.truncated).toBe(true);
+    },
+    90_000,
+  );
+
+  it(
+    "rejects an invalid order and writes nothing",
+    async () => {
+      const before = await countCreateOrderRows();
+
+      const missingCustomer = await createOrder(CREATE_ORG, {
+        customerEmail: "nobody@example.com",
+        orderDate: "2026-12-21",
+        items: [{ productName: "Test Widget", quantity: 1 }],
+      });
+      expect(missingCustomer.outcome).toBe("invalid");
+      if (missingCustomer.outcome === "invalid") {
+        expect(missingCustomer.message).toContain("No customer with email");
+      }
+
+      const missingProduct = await createOrder(CREATE_ORG, {
+        customerEmail: "create-order@example.com",
+        orderDate: "2026-12-21",
+        items: [{ productName: "Missing Widget", quantity: 1 }],
+      });
+      expect(missingProduct.outcome).toBe("invalid");
+      if (missingProduct.outcome === "invalid") {
+        expect(missingProduct.message).toContain('"Missing Widget"');
+      }
+
+      const duplicate = await createOrder(CREATE_ORG, {
+        customerEmail: "create-order@example.com",
+        orderDate: "2026-12-21",
+        items: [
+          { productName: "Test Widget", quantity: 1 },
+          { productName: "test widget", quantity: 2 },
+        ],
+      });
+      expect(duplicate.outcome).toBe("invalid");
+      if (duplicate.outcome === "invalid") {
+        expect(duplicate.message).toContain("more than once");
+      }
+
+      const badQuantity = await createOrder(CREATE_ORG, {
+        customerEmail: "create-order@example.com",
+        orderDate: "2026-12-21",
+        items: [{ productName: "Test Widget", quantity: 0 }],
+      });
+      expect(badQuantity.outcome).toBe("invalid");
+      if (badQuantity.outcome === "invalid") {
+        expect(badQuantity.message).toContain("quantity");
+      }
+
+      const badDate = await createOrder(CREATE_ORG, {
+        customerEmail: "create-order@example.com",
+        orderDate: "2026-02-30",
+        items: [{ productName: "Test Widget", quantity: 1 }],
+      });
+      expect(badDate.outcome).toBe("invalid");
+      if (badDate.outcome === "invalid") {
+        expect(badDate.message).toContain("orderDate");
+      }
+
+      expect(await countCreateOrderRows()).toEqual(before);
+    },
+    90_000,
+  );
+
+  it(
+    "rejects an order when its second product is missing, writing no order or items",
+    async () => {
+      const before = await countCreateOrderRows();
+
+      const result = await createOrder(CREATE_ORG, {
+        customerEmail: "create-order@example.com",
+        orderDate: "2026-12-21",
+        items: [
+          { productName: "Test Widget", quantity: 1 },
+          { productName: "Missing Widget", quantity: 2 },
+        ],
+      });
+
+      expect(result.outcome).toBe("invalid");
+      if (result.outcome === "invalid") {
+        expect(result.message).toContain('"Missing Widget"');
+      }
+
+      expect(await countCreateOrderRows()).toEqual(before);
+    },
+    90_000,
+  );
+
+  it(
+    "creates the order and its lines in one transaction, copying the current price",
+    async () => {
+      const result = await createOrder(CREATE_ORG, {
+        customerEmail: "CREATE-ORDER@example.com",
+        orderDate: "2026-12-21",
+        items: [
+          { productName: "test widget", quantity: 2 },
+          { productName: "Test Gadget", quantity: 1 },
+        ],
+      });
+
+      expect(result.outcome).toBe("created");
+      if (result.outcome !== "created") {
+        throw new Error(result.message);
+      }
+
+      const order = result.order;
+      expect(order.orderId).toMatch(/^SO-2026-[0-9a-f]{12}$/);
+      expect(order.orderDate).toBe("2026-12-21");
+      expect(order.customerName).toBe("Create Order Customer");
+      expect(order.customerEmail).toBe("create-order@example.com");
+      expect(order.lines).toBe(2);
+      expect(order.units).toBe(3);
+      expect(order.total).toBeCloseTo(60.48, 2);
+      expect(order.items).toEqual([
+        {
+          lineNo: 1,
+          productName: "Test Widget",
+          quantity: 2,
+          unitPrice: 24.99,
+          lineTotal: 49.98,
+        },
+        {
+          lineNo: 2,
+          productName: "Test Gadget",
+          quantity: 1,
+          unitPrice: 10.5,
+          lineTotal: 10.5,
+        },
+      ]);
+
+      // Changing the catalogue afterwards must not rewrite the price charged.
+      await forTenant(CREATE_ORG, async (client) => {
+        await client.query(
+          `update sales.products
+              set list_price = 99.99
+            where org_id = $1 and product_id = 1`,
+          [CREATE_ORG],
+        );
+      });
+
+      const stored = await forTenant(CREATE_ORG, async (client) => {
+        const rows = await client.query<{
+          line_no: number;
+          order_date: string;
+          unit_price: string;
+        }>(
+          `select items.line_no,
+                  items.unit_price::text as unit_price,
+                  orders.order_date::text as order_date
+             from sales.order_items items
+             join sales.orders orders
+               on orders.org_id = items.org_id
+              and orders.order_id = items.order_id
+            where items.org_id = $1
+              and items.order_id = $2
+            order by items.line_no`,
+          [CREATE_ORG, order.orderId],
+        );
+        return rows.rows;
+      });
+
+      expect(stored).toEqual([
+        { line_no: 1, order_date: "2026-12-21", unit_price: "24.99" },
+        { line_no: 2, order_date: "2026-12-21", unit_price: "10.50" },
+      ]);
     },
     90_000,
   );

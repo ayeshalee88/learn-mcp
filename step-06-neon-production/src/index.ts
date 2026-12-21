@@ -25,15 +25,19 @@ import {
 import {
   answerQuestion,
   compareDesigns,
+  createOrder,
   decodeOrderCursor,
   describeSchema,
   getSalesSummary,
   isIsoDate,
   listOrders,
+  MAX_ITEM_QUANTITY,
+  MAX_ORDER_ITEMS,
   questionDescription,
   QUESTION_NAMES,
   SUMMARY_GROUPS,
   validateQuestionInput,
+  type CreateOrderResult,
   type OrderPage,
   type QuestionInput,
   type ResultTable,
@@ -353,6 +357,57 @@ const salesSummaryInputSchema = z.object({
     .default(10)
     .describe(
       "How many rows to return when grouping by product or customer, from 1 to 50. Defaults to 10. Grouping by month returns every month in the data, at most 12 rows.",
+    ),
+});
+
+const customerEmailSchema = z
+  .string({ error: "customerEmail must be a customer's email address." })
+  .trim()
+  .min(3, "customerEmail is too short to be an email address.")
+  .max(200, "customerEmail is too long to be an email address.")
+  .regex(
+    /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
+    "customerEmail must look like name@example.com.",
+  );
+
+const createOrderItemSchema = z.object({
+  productName: z
+    .string({ error: "Every item needs a productName." })
+    .trim()
+    .min(1, "productName cannot be empty.")
+    .max(200, "productName is too long to be a product name.")
+    .describe("The product's exact name, matched without regard to case."),
+  quantity: z
+    .number({ error: "quantity must be a whole number from 1 to 10000." })
+    .int("quantity must be a whole number from 1 to 10000.")
+    .min(1, "quantity must be at least 1.")
+    .max(MAX_ITEM_QUANTITY, `quantity must be ${MAX_ITEM_QUANTITY} or fewer.`)
+    .describe("How many units to order, from 1 to 10000."),
+});
+
+const createOrderInputSchema = z.object({
+  customerEmail: customerEmailSchema.describe(
+    "The email of an existing customer in the signed-in user's company.",
+  ),
+  orderDate: isoDateSchema
+    .optional()
+    .describe("The order's date as YYYY-MM-DD. Defaults to today in UTC."),
+  items: z
+    .array(createOrderItemSchema)
+    .min(1, "items needs at least one product.")
+    .max(
+      MAX_ORDER_ITEMS,
+      `items accepts at most ${MAX_ORDER_ITEMS} different products.`,
+    )
+    .refine(
+      (items) => {
+        const names = items.map((item) => item.productName.toLowerCase());
+        return new Set(names).size === names.length;
+      },
+      "items must not list the same product twice; combine the quantities into one item.",
+    )
+    .describe(
+      "The products to order, 1 to 50 different products. Do not list the same product twice; combine its quantities into one item.",
     ),
 });
 
@@ -947,6 +1002,80 @@ function createServer({ authInfo }: McpRequestContext) {
           },
         ],
         structuredContent: summary,
+      };
+    },
+  );
+
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create an order",
+      description:
+        "Create a new order for the signed-in user's company, inserting the order and all of its order_items in one transaction. Requires an existing customer's email and 1 to 50 different products, each named exactly as the catalogue stores it and ordered in whole units. The model never supplies a price or total: each line copies the product's current catalogue price into unit_price. Use it when the user asks to record, place or create an order. Each call creates a new order, so after a timeout or connection error call list_orders for the newest orders to check whether it was saved before retrying. Validation failures explain exactly what to fix, and nothing is written when validation fails.",
+      inputSchema: createOrderInputSchema,
+      outputSchema: z.object({
+        order: z.object({
+          orderId: z.string(),
+          orderDate: z.string(),
+          customerName: z.string(),
+          customerEmail: z.string(),
+          lines: z.number().int(),
+          units: z.number().int(),
+          total: z.number(),
+          items: z.array(
+            z.object({
+              lineNo: z.number().int(),
+              productName: z.string(),
+              quantity: z.number().int(),
+              unitPrice: z.number(),
+              lineTotal: z.number(),
+            }),
+          ),
+        }),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ customerEmail, orderDate, items }) => {
+      const date = orderDate ?? new Date().toISOString().slice(0, 10);
+
+      let result: CreateOrderResult;
+      try {
+        result = await createOrder(caller.orgId, {
+          customerEmail,
+          orderDate: date,
+          items,
+        });
+      } catch {
+        return errorResult(
+          "The order could not be confirmed as saved because the business database was not reachable. Call list_orders for the newest orders to check whether it was created before trying again.",
+        );
+      }
+
+      if (result.outcome === "invalid") {
+        return errorResult(result.message);
+      }
+
+      const order = result.order;
+      const itemLines = order.items
+        .map(
+          (item) =>
+            `- ${item.lineNo}. ${item.productName} x ${item.quantity} at ${item.unitPrice.toFixed(2)} = ${item.lineTotal.toFixed(2)}`,
+        )
+        .join("\n");
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Created order ${order.orderId} for ${order.customerName} (${order.customerEmail}) on ${order.orderDate}: ${order.lines} line(s), ${order.units} unit(s), total ${order.total.toFixed(2)}.\n${itemLines}`,
+          },
+        ],
+        structuredContent: { order },
       };
     },
   );
