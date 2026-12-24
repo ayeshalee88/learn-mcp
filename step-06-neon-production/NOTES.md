@@ -1,4 +1,6 @@
 Live MCP URL: https://learn-mcp-step-06.aleeayesha929.workers.dev/mcp
+Route: FDE Hackathon
+Hours: in class 0 · at home 3.6 · total 3.6
 
 # Step 06 notes
 
@@ -47,6 +49,24 @@ including test-only probes created after the migrations in
 three. A failed unique insert also proves the row value does not reach
 `console.error` or the error thrown out of `forTenant`.
 
+## Hyperdrive, pooling and caching
+
+**What pooling changes.** Workers are short-lived, and many of them can handle
+requests at the same moment, so each request opening its own Postgres connection
+would quickly exhaust Neon's connection limit. Hyperdrive keeps a pool of ready
+connections in front of Neon and hands one to each request, so a tool call reuses a
+connection instead of paying to open a new one. Because a pooled connection is shared
+between requests, it must not carry one company's `app.tenant_id` into the next
+request, which is why `set_config(..., true)` sets it for the current transaction
+only (book lesson 19.9).
+
+**Why query caching is off.** Hyperdrive's query cache keys on the SQL text, not on
+the company set in the transaction, so two companies running the same query could
+match the same cached result. Row-level security filters rows only when Postgres
+actually runs the query; a cached result never reaches Postgres, so a cache that
+cannot see `app.tenant_id` could hand one company another's rows. Query caching is
+therefore turned off in this step's Hyperdrive config (book lesson 19.10).
+
 ## Which check catches which bug
 
 The data matrix is `test/data-matrix.test.ts`. It acts as a small test company
@@ -86,19 +106,12 @@ planted bug cannot leave a stray row behind.
    `org_id = $1` (and each insert to write `org_id`). The change was reverted.
    **Caught by:** the query check, not the data matrix.
 
+## Practice
+
+Practice: 1 B, 2 C, 3 A, 4 D, 5 B, 6 A, 7 D, 8 C, 9 C, 10 B, 11 A, 12 D, 13 D, 14 B, 15 C
+
 ## Reflection
 
-- **What I learned:** Row-level security protects rows at run time, but it can
-  hide a missing filter bug instead of exposing it, so a data matrix and a
-  query-level check catch different mistakes. Default privileges are global
-  unless handled carefully, and `FORCE` RLS means owner scripts must set the
-  company too.
-- **What was hard and how I got past it:** Making the query bug realistic
-  without leaving an unused `$1` parameter that Postgres rejected; passing the
-  company only to `forTenant` let the unfiltered query run and showed why the
-  matrix alone was not enough. Also, a per-schema `ALTER DEFAULT PRIVILEGES`
-  did not remove `PUBLIC` execute on new functions, so I switched to a global
-  default rule and tested it with real probe objects.
-- **What I will learn next on my own:** Deploying the step and testing paging,
-  summaries and order creation in Claude and ChatGPT, then moving to step 7's
-  multi-tenant architecture.
+- What I learned: A database can keep companies apart on its own. With forced row-level security (USING and WITH CHECK) and a forTenant transaction that takes the company from the token, a forgotten WHERE clause no longer leaks another company's rows: the lock is on the door, not only on each tool. I also learned why Hyperdrive pools connections for short-lived Workers, and why its query cache has to stay off, since it cannot see the company setting.
+- What was hard, and how I got past it: A role made in the Neon console arrives with BYPASSRLS, which silently skips every policy, so I created the connector role in a SQL migration instead and added a test that fails if it ever bypasses. I also lost time to a branch that auto-deleted, mixed-up passwords and .env files, and PowerShell eating the quotes in my Hyperdrive JSON; I got through each by changing one thing at a time and reading the exact error.
+- What I will learn next on my own: How to watch slow queries and latency in Neon and Hyperdrive, so I can prove the server stays fast under load as well as safe.
